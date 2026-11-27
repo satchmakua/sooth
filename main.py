@@ -97,18 +97,43 @@ class PacedLlm(GeneralLlm):
         self._min_interval = min_interval
         self._turn = 0
 
+    # Models whose daily allowance ran out during this run; they're skipped until the next run.
+    _spent_today: set = set()
+
     async def _call_litellm(self, prompt):
-        model = self._models[self._turn % len(self._models)]
-        self._turn += 1
-        lock_key = (id(asyncio.get_running_loop()), model)
-        lock = PacedLlm._locks.setdefault(lock_key, asyncio.Lock())
-        async with lock:
-            wait = PacedLlm._last_call.get(model, 0.0) + self._min_interval - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
-            PacedLlm._last_call[model] = time.monotonic()
-        self.litellm_kwargs["model"] = model
-        return await super()._call_litellm(prompt)
+        tried = 0
+        while True:
+            live = [m for m in self._models if m not in PacedLlm._spent_today]
+            if not live:
+                raise DailyQuotaSpent(f"every model in {self._models} is out of daily requests")
+            model = live[self._turn % len(live)]
+            self._turn += 1
+            lock_key = (id(asyncio.get_running_loop()), model)
+            lock = PacedLlm._locks.setdefault(lock_key, asyncio.Lock())
+            async with lock:
+                wait = PacedLlm._last_call.get(model, 0.0) + self._min_interval - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                PacedLlm._last_call[model] = time.monotonic()
+            self.litellm_kwargs["model"] = model
+            try:
+                return await super()._call_litellm(prompt)
+            except Exception as exc:
+                tried += 1
+                if is_daily_quota_error(exc) and tried <= len(self._models):
+                    logger.warning(f"{model} is out of daily requests; switching models")
+                    PacedLlm._spent_today.add(model)
+                    continue
+                raise
+
+
+class DailyQuotaSpent(RuntimeError):
+    """Every model the bot can use has hit its daily request cap."""
+
+
+def is_daily_quota_error(exc: BaseException) -> bool:
+    text = str(exc)
+    return "PerDay" in text or "per day" in text.lower() or isinstance(exc, DailyQuotaSpent)
 
 
 def _gemini_search_sync(prompt: str) -> str:
@@ -294,7 +319,8 @@ class FallTemplateBot2026(ForecastBot):
         1  # Set this to whatever works for your search-provider/ai-model rate limits
     )
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
-    _structure_output_validation_samples = 2
+    # One parsing pass per forecast instead of two, to stretch the free daily request caps.
+    _structure_output_validation_samples = 1
 
     ##################################### RESEARCH #####################################
 
@@ -938,7 +964,15 @@ if __name__ == "__main__":
             )
         )
 
-    template_bot.log_report_summary(forecast_reports)
+    errors = [r for r in forecast_reports if isinstance(r, BaseException)]
+    quota_only = bool(errors) and all(is_daily_quota_error(e) or "PerDay" in repr(e) for e in errors)
+    try:
+        template_bot.log_report_summary(forecast_reports)
+    except RuntimeError:
+        if not quota_only:
+            raise
+        # Running out of free daily requests isn't a bug; the next run after the reset picks up.
+        logger.warning(f"{len(errors)} questions skipped: daily model requests are used up until the reset")
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
