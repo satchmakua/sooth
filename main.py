@@ -51,12 +51,64 @@ from forecasting_tools import (
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
 
-# Research runs through Gemini with Google Search grounding, which the free Gemini API
-# tier covers. Override the models with SOOTH_SEARCH_MODEL / SOOTH_FORECAST_MODEL.
+# Models. The free Gemini tier allows about 5 requests a minute per model, so forecasts
+# rotate across several models (each has its own allowance, and the mix makes a small
+# ensemble) and every call waits its turn. Override with comma-separated lists in
+# SOOTH_FORECAST_MODELS / SOOTH_PARSER_MODELS, and the gaps with SOOTH_*_GAP (seconds).
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 SEARCH_MODEL = os.getenv("SOOTH_SEARCH_MODEL", "gemini-3.5-flash")
-FORECAST_MODEL = os.getenv("SOOTH_FORECAST_MODEL", "gemini/gemini-3.5-flash")
-PARSER_MODEL = os.getenv("SOOTH_PARSER_MODEL", "gemini/gemini-3.5-flash-lite")
+FORECAST_MODELS = [m.strip() for m in os.getenv(
+    "SOOTH_FORECAST_MODELS", "gemini/gemini-3.8-flash,gemini/gemini-3.6-flash,gemini/gemini-3.7-flash").split(",") if m.strip()]
+PARSER_MODELS = [m.strip() for m in os.getenv(
+    "SOOTH_PARSER_MODELS", "gemini/gemini-3.5-flash-lite,gemini/gemini-3.1-flash-lite").split(",") if m.strip()]
+FORECAST_GAP = float(os.getenv("SOOTH_FORECAST_GAP", "13"))
+PARSER_GAP = float(os.getenv("SOOTH_PARSER_GAP", "7"))
+FORECAST_MODEL = FORECAST_MODELS[0]
+PARSER_MODEL = PARSER_MODELS[0]
+
+
+def build_llms() -> dict:
+    """The bot's models: paced Gemini forecasters, paced parsers, and free headline research.
+    AskNews (free for registered tournament bots) replaces the headlines once its keys exist."""
+    researcher = os.getenv("SOOTH_RESEARCHER") or (
+        "asknews/news-summaries" if os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET")
+        else "news-search")
+    return {
+        "default": PacedLlm(FORECAST_MODELS, min_interval=FORECAST_GAP, timeout=180, allowed_tries=4),
+        "summarizer": PacedLlm(PARSER_MODELS, min_interval=PARSER_GAP, timeout=90, allowed_tries=4),
+        "researcher": researcher,
+        "parser": PacedLlm(PARSER_MODELS, min_interval=PARSER_GAP, timeout=90, allowed_tries=4),
+    }
+
+
+class PacedLlm(GeneralLlm):
+    """A GeneralLlm that rotates through several models and spaces out calls to each one.
+
+    Spacing is per model and shared by every instance, so the forecaster, the parser, and
+    the summarizer never add up to more than one model's free-tier allowance.
+    """
+
+    _locks: dict = {}
+    _last_call: dict = {}
+
+    def __init__(self, models: list[str], min_interval: float = 13.0, **kwargs):
+        super().__init__(model=models[0], **kwargs)
+        self._models = list(models)
+        self._min_interval = min_interval
+        self._turn = 0
+
+    async def _call_litellm(self, prompt):
+        model = self._models[self._turn % len(self._models)]
+        self._turn += 1
+        lock_key = (id(asyncio.get_running_loop()), model)
+        lock = PacedLlm._locks.setdefault(lock_key, asyncio.Lock())
+        async with lock:
+            wait = PacedLlm._last_call.get(model, 0.0) + self._min_interval - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            PacedLlm._last_call[model] = time.monotonic()
+        self.litellm_kwargs["model"] = model
+        return await super()._call_litellm(prompt)
 
 
 def _gemini_search_sync(prompt: str) -> str:
@@ -827,25 +879,16 @@ if __name__ == "__main__":
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
     # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
+    # Three forecasts per question, one from each forecast model in turn.
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=len(FORECAST_MODELS),
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        llms={
-            "default": GeneralLlm(model=FORECAST_MODEL, timeout=180, allowed_tries=3),
-            "summarizer": GeneralLlm(model=PARSER_MODEL, timeout=90, allowed_tries=3),
-            # AskNews (free for tournament bots once registered) beats headlines; use it when its keys exist.
-            "researcher": os.getenv("SOOTH_RESEARCHER") or (
-                "asknews/news-summaries" if os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET")
-                else "news-search"),
-            "parser": GeneralLlm(model=PARSER_MODEL, timeout=90, allowed_tries=3),
-        },
+        llms=build_llms(),
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
