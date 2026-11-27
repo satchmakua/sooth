@@ -57,64 +57,101 @@ logger = logging.getLogger(__name__)
 # SOOTH_FORECAST_MODELS / SOOTH_PARSER_MODELS, and the gaps with SOOTH_*_GAP (seconds).
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 SEARCH_MODEL = os.getenv("SOOTH_SEARCH_MODEL", "gemini-3.5-flash")
-FORECAST_MODELS = [m.strip() for m in os.getenv(
-    "SOOTH_FORECAST_MODELS", "gemini/gemini-3.8-flash,gemini/gemini-3.6-flash,gemini/gemini-3.7-flash").split(",") if m.strip()]
-PARSER_MODELS = [m.strip() for m in os.getenv(
-    "SOOTH_PARSER_MODELS", "gemini/gemini-3.5-flash-lite,gemini/gemini-3.1-flash-lite").split(",") if m.strip()]
-FORECAST_GAP = float(os.getenv("SOOTH_FORECAST_GAP", "13"))
-PARSER_GAP = float(os.getenv("SOOTH_PARSER_GAP", "7"))
+
+# OpenRouter's free models share one allowance per account: about 20 requests a minute, and
+# 1,000 a day once the account has bought $10 of credits. Gemini's free tier allows 20 a day
+# and 5 a minute per model. With an OpenRouter key the bot leads with OpenRouter's strongest
+# free models and keeps Gemini as spare capacity; without one it runs on Gemini alone.
+OPENROUTER_FORECASTERS = [
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "openrouter/baidu/ernie-5.5-flash-preview:free",
+    "openrouter/nvidia/nemotron-3.5-super-vl:free",
+]
+OPENROUTER_PARSERS = [
+    "openrouter/google/gemma-4-26b-a4b-it:free",
+    "openrouter/nvidia/nemotron-3.5-lightning:free",
+]
+GEMINI_FORECASTERS = ["gemini/gemini-3.8-flash", "gemini/gemini-3.6-flash", "gemini/gemini-3.7-flash"]
+GEMINI_PARSERS = ["gemini/gemini-3.5-flash-lite", "gemini/gemini-3.1-flash-lite"]
+
+
+def _model_list(env_name: str, openrouter: list[str], gemini: list[str]) -> list[str]:
+    override = [m.strip() for m in os.getenv(env_name, "").split(",") if m.strip()]
+    if override:
+        return override
+    models = []
+    if os.getenv("OPENROUTER_API_KEY"):
+        models += openrouter
+    if os.getenv("GEMINI_API_KEY"):
+        models += gemini
+    return models or gemini
+
+
+FORECAST_MODELS = _model_list("SOOTH_FORECAST_MODELS", OPENROUTER_FORECASTERS, GEMINI_FORECASTERS)
+PARSER_MODELS = _model_list("SOOTH_PARSER_MODELS", OPENROUTER_PARSERS, GEMINI_PARSERS)
+FORECASTS_PER_QUESTION = int(os.getenv("SOOTH_FORECASTS_PER_QUESTION", "3"))
 FORECAST_MODEL = FORECAST_MODELS[0]
 PARSER_MODEL = PARSER_MODELS[0]
 
 
+def pace_for(model: str) -> tuple[str, float]:
+    """(pacing group, seconds between calls in that group) for a model id."""
+    if model.startswith("openrouter/") and model.endswith(":free"):
+        return "openrouter-free", float(os.getenv("SOOTH_OPENROUTER_GAP", "3.5"))
+    if model.startswith("gemini/") and "lite" in model:
+        return model, float(os.getenv("SOOTH_PARSER_GAP", "7"))
+    if model.startswith("gemini/"):
+        return model, float(os.getenv("SOOTH_FORECAST_GAP", "13"))
+    return model, 0.5
+
+
 def build_llms() -> dict:
-    """The bot's models: paced Gemini forecasters, paced parsers, and free headline research.
+    """The bot's models: paced forecasters, paced parsers, and free headline research.
     AskNews (free for registered tournament bots) replaces the headlines once its keys exist."""
     researcher = os.getenv("SOOTH_RESEARCHER") or (
         "asknews/news-summaries" if os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET")
         else "news-search")
     return {
-        "default": PacedLlm(FORECAST_MODELS, min_interval=FORECAST_GAP, timeout=180, allowed_tries=4),
-        "summarizer": PacedLlm(PARSER_MODELS, min_interval=PARSER_GAP, timeout=90, allowed_tries=4),
+        "default": PacedLlm(FORECAST_MODELS, timeout=240, allowed_tries=4),
+        "summarizer": PacedLlm(PARSER_MODELS, timeout=120, allowed_tries=4),
         "researcher": researcher,
-        "parser": PacedLlm(PARSER_MODELS, min_interval=PARSER_GAP, timeout=90, allowed_tries=4),
+        "parser": PacedLlm(PARSER_MODELS, timeout=120, allowed_tries=4),
     }
 
 
 class PacedLlm(GeneralLlm):
-    """A GeneralLlm that rotates through several models and spaces out calls to each one.
+    """A GeneralLlm that rotates through several models and spaces out calls.
 
-    Spacing is per model and shared by every instance, so the forecaster, the parser, and
-    the summarizer never add up to more than one model's free-tier allowance.
+    Calls are spaced per pacing group (see pace_for), and the spacing is shared by every
+    instance, so the forecaster, the parser, and the summarizer together stay inside each
+    provider's free allowance. A model whose daily allowance runs out is skipped for the
+    rest of the run, and the rotation moves on to the next one.
     """
 
     _locks: dict = {}
     _last_call: dict = {}
+    _spent_today: set = set()  # pacing groups out of daily requests during this run
 
-    def __init__(self, models: list[str], min_interval: float = 13.0, **kwargs):
+    def __init__(self, models: list[str], **kwargs):
         super().__init__(model=models[0], **kwargs)
         self._models = list(models)
-        self._min_interval = min_interval
         self._turn = 0
-
-    # Models whose daily allowance ran out during this run; they're skipped until the next run.
-    _spent_today: set = set()
 
     async def _call_litellm(self, prompt):
         tried = 0
         while True:
-            live = [m for m in self._models if m not in PacedLlm._spent_today]
+            live = [m for m in self._models if pace_for(m)[0] not in PacedLlm._spent_today]
             if not live:
                 raise DailyQuotaSpent(f"every model in {self._models} is out of daily requests")
             model = live[self._turn % len(live)]
             self._turn += 1
-            lock_key = (id(asyncio.get_running_loop()), model)
-            lock = PacedLlm._locks.setdefault(lock_key, asyncio.Lock())
+            group, gap = pace_for(model)
+            lock = PacedLlm._locks.setdefault((id(asyncio.get_running_loop()), group), asyncio.Lock())
             async with lock:
-                wait = PacedLlm._last_call.get(model, 0.0) + self._min_interval - time.monotonic()
+                wait = PacedLlm._last_call.get(group, 0.0) + gap - time.monotonic()
                 if wait > 0:
                     await asyncio.sleep(wait)
-                PacedLlm._last_call[model] = time.monotonic()
+                PacedLlm._last_call[group] = time.monotonic()
             self.litellm_kwargs["model"] = model
             try:
                 return await super()._call_litellm(prompt)
@@ -122,7 +159,7 @@ class PacedLlm(GeneralLlm):
                 tried += 1
                 if is_daily_quota_error(exc) and tried <= len(self._models):
                     logger.warning(f"{model} is out of daily requests; switching models")
-                    PacedLlm._spent_today.add(model)
+                    PacedLlm._spent_today.add(group)
                     continue
                 raise
 
@@ -133,7 +170,8 @@ class DailyQuotaSpent(RuntimeError):
 
 def is_daily_quota_error(exc: BaseException) -> bool:
     text = str(exc)
-    return "PerDay" in text or "per day" in text.lower() or isinstance(exc, DailyQuotaSpent)
+    return (isinstance(exc, DailyQuotaSpent) or "PerDay" in text or "per day" in text.lower()
+            or "free-models-per-day" in text)
 
 
 def _gemini_search_sync(prompt: str) -> str:
@@ -905,10 +943,10 @@ if __name__ == "__main__":
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
     # Configure the bot. The `llms=` block below is commented out to use
-    # Three forecasts per question, one from each forecast model in turn.
+    # Three forecasts per question, each from the next forecast model in the rotation.
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=len(FORECAST_MODELS),
+        predictions_per_research_report=FORECASTS_PER_QUESTION,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
