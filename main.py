@@ -1,10 +1,17 @@
 import argparse
 import asyncio
 import logging
+import os
+import time
 from datetime import datetime, timezone
 from typing import Literal
 
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote_plus
+
 import dotenv
+import requests
 
 # Runtime helpers (env validation, banners, dependency-warning suppression).
 from bot_helpers import (
@@ -43,6 +50,117 @@ from forecasting_tools import (
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+# Research runs through Gemini with Google Search grounding, which the free Gemini API
+# tier covers. Override the models with SOOTH_SEARCH_MODEL / SOOTH_FORECAST_MODEL.
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+SEARCH_MODEL = os.getenv("SOOTH_SEARCH_MODEL", "gemini-3.5-flash")
+FORECAST_MODEL = os.getenv("SOOTH_FORECAST_MODEL", "gemini/gemini-3.5-flash")
+PARSER_MODEL = os.getenv("SOOTH_PARSER_MODEL", "gemini/gemini-3.5-flash-lite")
+
+
+def _gemini_search_sync(prompt: str) -> str:
+    key = os.getenv("GEMINI_API_KEY")
+    if not key:
+        logger.warning("GEMINI_API_KEY is not set; skipping search research")
+        return ""
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"maxOutputTokens": 6000},
+    }
+    for attempt in range(4):
+        try:
+            resp = requests.post(GEMINI_URL.format(model=SEARCH_MODEL), headers={"x-goog-api-key": key},
+                                 json=body, timeout=180)
+        except requests.RequestException as exc:
+            logger.warning(f"search request failed ({exc}); retrying")
+            time.sleep(5 * (attempt + 1))
+            continue
+        if resp.status_code in (429, 500, 502, 503, 504):
+            logger.warning(f"search got HTTP {resp.status_code}; retrying")
+            time.sleep(10 * (attempt + 1))
+            continue
+        if resp.status_code != 200:
+            logger.warning(f"search failed: HTTP {resp.status_code} {resp.text[:300]}")
+            return ""
+        candidates = resp.json().get("candidates") or []
+        if not candidates:
+            return ""
+        cand = candidates[0]
+        text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []) if not p.get("thought"))
+        chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
+        sources = []
+        for c in chunks:
+            web = c.get("web") or {}
+            if web.get("uri") and web.get("title"):
+                sources.append(f"- {web['title']}: {web['uri']}")
+        if sources:
+            text += "\n\nSources searched:\n" + "\n".join(sources[:12])
+        return text
+    return ""
+
+
+async def gemini_search_research(prompt: str) -> str:
+    """Research a question with Gemini plus live Google Search results (needs a paid Gemini tier)."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    full = (f"Today is {today}. Search the web for the most recent, relevant information, "
+            f"then write the rundown.\n\n{prompt}")
+    return await asyncio.to_thread(_gemini_search_sync, full)
+
+
+NEWS_RSS = "https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+
+
+def _headlines(query: str, limit: int = 8) -> list[str]:
+    """Recent Google News headlines for a query, newest first, as 'date | source | title' lines."""
+    try:
+        resp = requests.get(NEWS_RSS.format(q=quote_plus(query)), timeout=30,
+                            headers={"user-agent": "Mozilla/5.0 (compatible; sooth-forecaster)"})
+        root = ET.fromstring(resp.content)
+    except (requests.RequestException, ET.ParseError) as exc:
+        logger.warning(f"news search failed for {query!r}: {exc}")
+        return []
+    rows = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        when = (item.findtext("pubDate") or "").strip()
+        try:
+            stamp = parsedate_to_datetime(when)
+        except (TypeError, ValueError):
+            stamp = None
+        source = item.find("source")
+        src = source.text.strip() if source is not None and source.text else ""
+        if title:
+            rows.append((stamp, f"{stamp:%Y-%m-%d} | {src} | {title}" if stamp else f"? | {src} | {title}"))
+    rows.sort(key=lambda r: r[0] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    return [line for _, line in rows[:limit]]
+
+
+async def news_research(question: MetaculusQuestion, query_llm: GeneralLlm) -> str:
+    """Free research: have a small model write search queries, then pull recent headlines for each."""
+    ask = clean_indents(
+        f"""
+        Write 3 short Google News search queries (2 to 6 words each) that would surface the newest
+        facts needed to forecast this question. One query per line, no numbering, no quotes.
+
+        Question: {question.question_text}
+        Resolution criteria: {question.resolution_criteria}
+        """
+    )
+    try:
+        raw = await query_llm.invoke(ask)
+        queries = [q.strip(" -•\"'") for q in raw.splitlines() if q.strip()][:3]
+    except Exception as exc:  # fall back to the question text itself
+        logger.warning(f"query writing failed: {exc}")
+        queries = []
+    queries = queries or [question.question_text[:120]]
+    results = await asyncio.gather(*(asyncio.to_thread(_headlines, q) for q in queries))
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    parts = [f"Recent news headlines (pulled {today}; date | source | headline):"]
+    for q, lines in zip(queries, results):
+        parts.append(f"\nSearch: {q}\n" + ("\n".join(lines) if lines else "(no results)"))
+    return "\n".join(parts)
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -156,6 +274,10 @@ class FallTemplateBot2026(ForecastBot):
                     use_advanced_filters=False,
                 )
                 research = await searcher.invoke(prompt)
+            elif researcher == "gemini-search":
+                research = await gemini_search_research(prompt)
+            elif researcher == "news-search":
+                research = await news_research(question, self.get_llm("summarizer", "llm"))
             elif not researcher or researcher == "None" or researcher == "no_research":
                 research = ""
             else:
@@ -715,17 +837,15 @@ if __name__ == "__main__":
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+        llms={
+            "default": GeneralLlm(model=FORECAST_MODEL, timeout=180, allowed_tries=3),
+            "summarizer": GeneralLlm(model=PARSER_MODEL, timeout=90, allowed_tries=3),
+            # AskNews (free for tournament bots once registered) beats headlines; use it when its keys exist.
+            "researcher": os.getenv("SOOTH_RESEARCHER") or (
+                "asknews/news-summaries" if os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET")
+                else "news-search"),
+            "parser": GeneralLlm(model=PARSER_MODEL, timeout=90, allowed_tries=3),
+        },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These

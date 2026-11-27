@@ -1,3 +1,16 @@
+# Sooth
+
+My forecasting bot for the [Metaculus FutureEval](https://www.metaculus.com/futureeval/) bot
+tournaments, built on Metaculus's template bot. What's different from the template:
+
+- It runs on the Gemini API, and the free tier is enough to start.
+- It researches each question from recent Google News headlines, so no paid search key is
+  needed. When AskNews keys are set, it uses AskNews instead.
+
+The rest of this README is Metaculus's original template guide.
+
+---
+
 # Simple Metaculus forecasting bot
 This repository contains a simple bot meant to get you started with creating your own bot for the AI Forecasting Tournament. Go to https://www.metaculus.com/futureeval/participate/ for more info and tournament rules (and then go to the  "Getting Started" section of our [resources](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#want-to-join-the-ai-forecasting-benchmark) page).
 
