@@ -18,9 +18,10 @@ The milestone checklist.
   **Test:** run the Test Bot workflow → every practice question in `bot-testing-area` gets a
   forecast and a comment, with no errors. Passed Nov 27, 2026: 10 of 10.
 
-- [ ] **M1 — Tests and CI.** Offline tests for rotation, pacing, the daily-cap fallback and
+- [x] **M1 — Tests and CI.** Offline tests for rotation, pacing, the daily-cap fallback and
   headline research; a CI workflow runs them on every push.
-  **Test:** `uv run pytest` → all green locally; the CI workflow passes on GitHub.
+  **Test:** `uv run pytest` → all green locally; the CI workflow passes on GitHub. Passed
+  Nov 28, 2026: 14 of 14, locally and in CI.
 
 ## Phase 1 — Measure and improve accuracy
 
