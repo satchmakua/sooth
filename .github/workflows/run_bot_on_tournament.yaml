@@ -3,7 +3,7 @@ name: Forecast on new AI tournament questions
 on:
   workflow_dispatch:
   schedule:
-    - cron: "9,29,49 * * * *" # every 20 minutes, off the hour; already-forecasted questions are skipped
+    - cron: "9,29,49 * * * *" # backup; cron-job.org dispatches this workflow every 15 minutes (docs/adr/0002)
 
 # Add concurrency group to prevent parallel runs
 concurrency:

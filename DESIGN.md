@@ -47,6 +47,9 @@ Done and good means:
 - **Free-tier limits.** OpenRouter's free models share one account-wide allowance of about
   20 requests a minute and 1,000 a day (after a $10 credit purchase). Gemini's free tier
   allows 5 a minute and 20 a day per model. The bot has to live inside these.
+- **Short question windows.** A tournament question stays open for only a few hours (about
+  three, on recent questions), and roughly 500 bots answer each one. A run that comes a few
+  hours late misses the question entirely, so the bot has to check often.
 - **Public repo.** Keys live only in GitHub repository secrets or a local `.env`, which git
   ignores. Nothing secret goes in code, logs or comments.
 - **A standalone repo, not a fork.** GitHub kept switching off scheduled workflows on the
@@ -57,7 +60,11 @@ Done and good means:
 ## 4. Architecture
 
 ```
-GitHub Actions (cron: 9, 29, 49 past each hour)
+cron-job.org, every 15 minutes  ->  GitHub API: workflow_dispatch
+   (backup: GitHub Actions cron at 9, 29, 49 past each hour)
+        |
+        v
+run_bot_on_tournament.yaml on GitHub Actions, one run at a time
         |
         v
 main.py  ->  MetaculusClient: open questions in the tournament + MiniBench
@@ -93,7 +100,7 @@ does three things on every call:
 | Forecast models | OpenRouter free: Nemotron 3 Ultra 550B, ERNIE 5.5 Flash, Nemotron 3.5 Super; then Gemini 3.8, 3.6, 3.7 Flash | Strongest free options found on Nov 27, 2026; Gemini adds spare capacity |
 | Parser models | OpenRouter free: Gemma 4 26B, Nemotron 3.5 Lightning; then Gemini 3.5 and 3.1 Flash Lite | Fast, and they keep the bigger models' allowance for forecasting |
 | Research | Google News RSS headlines | Free and keyless. Gemini's built-in search isn't in the free tier |
-| Scheduling | GitHub Actions cron | Free for public repos, nothing to keep running at home |
+| Scheduling | cron-job.org calls GitHub's workflow-dispatch API every 15 minutes; GitHub Actions cron as a backup | GitHub's cron alone ran once in eleven hours here, and questions close a few hours after opening. Both are free, and nothing runs at home. See [ADR 0002](docs/adr/0002-start-runs-from-an-outside-scheduler.md) |
 | Packaging | uv with a lockfile | Matches the template; CI installs exactly the locked versions |
 
 Other decisions:
@@ -114,7 +121,7 @@ Other decisions:
 - **Configuration:** environment variables only (see the README's Settings table). No
   database and no files on disk.
 - **External services:** Metaculus API, OpenRouter, Gemini API, Google News RSS, optionally
-  AskNews.
+  AskNews, and cron-job.org to start the runs.
 
 ## 7. Open questions and risks
 
@@ -124,7 +131,10 @@ Other decisions:
   careful aggregation can beat the median is the main open question. Measuring it is the
   next milestone.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
-- **Scheduled runs are best-effort.** GitHub can delay cron runs during busy periods. A run
-  that comes late still catches any question that's still open.
+- **The scheduler is one more service.** If cron-job.org stops calling, or the token it uses
+  is revoked, only GitHub's late cron is left and questions get missed. The job's history
+  shows each call's status, and a 401 means the token needs replacing. GitHub also marks API
+  version 2022-11-28 as deprecated, with a sunset date of Mar 10, 2028, so the job's version
+  header has to move before then.
 - **Prize timing.** Prizes are paid only after a season's questions resolve and the survey
   is in, months after the forecasts.
