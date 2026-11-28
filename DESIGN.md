@@ -49,8 +49,10 @@ Done and good means:
   allows 5 a minute and 20 a day per model. The bot has to live inside these.
 - **Public repo.** Keys live only in GitHub repository secrets or a local `.env`, which git
   ignores. Nothing secret goes in code, logs or comments.
-- **Forked repo.** GitHub switches off scheduled workflows on forks ("disabled_fork"). The
-  tournament workflow has to be re-enabled after GitHub does that, or the schedule stops.
+- **A standalone repo, not a fork.** GitHub kept switching off scheduled workflows on the
+  original fork of the template ("disabled_fork"), so the bot never ran on its own. Since
+  Nov 28, 2026 Sooth lives in its own repo with the template's history, and template updates
+  come in through an `upstream` git remote instead of GitHub's fork link.
 
 ## 4. Architecture
 
@@ -122,7 +124,7 @@ Other decisions:
   careful aggregation can beat the median is the main open question. Measuring it is the
   next milestone.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
-- **GitHub disabling the schedule on the fork.** Watched for and re-enabled; a standalone
-  repo would remove the problem.
+- **Scheduled runs are best-effort.** GitHub can delay cron runs during busy periods. A run
+  that comes late still catches any question that's still open.
 - **Prize timing.** Prizes are paid only after a season's questions resolve and the survey
   is in, months after the forecasts.
