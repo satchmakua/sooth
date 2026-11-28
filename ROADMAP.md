@@ -70,8 +70,8 @@ This is how M2, M4 and M5 get built, plus two steps of their own.
   the community forecast as a reference. Research for a backtest question only uses sources
   that can exclude later news: Google News with `before:`, or AskNews's historical search.
   Gemini's search can't be limited, so backtests never use it. The models' training data may
-  still know an outcome, so R4's live record is the honest number. Backtests share the free
-  keys, so they run spread over days between tournament runs.
+  still know an outcome, so R4's live record is the honest number. Backtests run on their
+  own small paid credit, so they never use up the free quota the live bot depends on.
 - [ ] **R2 — M4 gated.** Combiners compared on R1's recorded runs. Combiner and parsing
   changes are gated offline in CI on every push. Prompt changes go through a manual live
   job with a call cap, and that run becomes the new offline baseline.
