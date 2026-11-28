@@ -20,6 +20,8 @@ two-week MiniBench rounds. It passed a full test run on Metaculus's practice que
 
 ## How it works
 
+![The four steps of a Sooth run: find questions, research, forecast, post](docs/pipeline.svg)
+
 1. **Find questions.** Every 15 minutes it asks Metaculus for open questions in the current
    tournament and MiniBench that it hasn't answered yet. A tournament question stays open
    for only a few hours, so the checks have to be frequent.
