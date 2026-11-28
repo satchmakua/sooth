@@ -52,5 +52,41 @@ The milestone checklist.
 
 ---
 
+## Real use (added 2026-11-28)
+
+From here on, Sooth gets put to work on real workloads before it gets new features. A
+milestone in this section is done when three things hold. The tool runs on a real workload
+on a schedule, not in a demo script. Nothing load-bearing is mocked: recorded fixtures are
+fine only when a live run made them and can remake them. And a result from that use is
+published here. It's part of one plan across my tools. Shared plumbing comes first: gatecheck
+on httpx with a public API, `kinescope.patch()`, whole applications as gatecheck targets, and
+probability and command graders. Then Sooth, my forecasting bot, and Countercheck, my
+store-chatbot checker, become the first hosts.
+
+This is how M2, M4 and M5 get built, plus two steps of their own.
+
+- [ ] **R1 — M2 through gatecheck.** `evals/resolved.py` pulls 60 resolved binary questions
+  (resolved after 2026-07-01) into a gatecheck suite scored with Brier and log score, with
+  the community forecast as a reference. Research for a backtest question only uses sources
+  that can exclude later news: Google News with `before:`, or AskNews's historical search.
+  Gemini's search can't be limited, so backtests never use it. The models' training data may
+  still know an outcome, so R4's live record is the honest number. Backtests share the free
+  keys, so they run spread over days between tournament runs.
+- [ ] **R2 — M4 gated.** Combiners compared on R1's recorded runs. Combiner and parsing
+  changes are gated offline in CI on every push. Prompt changes go through a manual live
+  job with a call cap, and that run becomes the new offline baseline.
+- [ ] **R3 — Every tournament run recorded.** Runs record under Kinescope and upload each
+  bundle encrypted, because this repo is public and bundles hold news text.
+  **Test:** a real run's bundle replays offline to the same forecasts.
+- [ ] **R4 — The live track record.** Every resolved tournament question Sooth forecast is
+  scored the same way as R1.
+  **Test:** 30 of Sooth's own questions resolved and scored.
+- [ ] **R5 — The rotation under faults.** A Manifold suite over 429s, daily caps, every
+  model out, empty news and unparseable answers, in combination, run in CI.
+- [ ] **R6 — M5 on Weft.** Each posted forecast goes into a Weft journal through Wyrd's
+  Python SDK, published with the repo and verified offline with `wyrd journal verify`.
+
+---
+
 **North star:** beat the median bot on the season leaderboard while spending nothing on
 models.
