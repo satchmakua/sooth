@@ -1,8 +1,8 @@
 [project]
-name = "metac-bot-template"
+name = "sooth"
 version = "0.1.0"
-description = ""
-authors = [{ name = "Vasile Popescu", email = "elisescu@elisescu.com" }]
+description = "Forecasting bot for the Metaculus FutureEval tournaments, built on Metaculus's template bot."
+authors = [{ name = "Satchel Hamilton" }]
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -22,8 +22,14 @@ integrations = [
 ]
 dev = [
     "ipykernel>=6.29.5,<7",
+    "pytest>=8,<9",
 ]
 
 [tool.uv]
 exclude-newer = "7 days"
 exclude-newer-package = { forecasting-tools = false }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning:asknews_sdk"]

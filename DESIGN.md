@@ -1,0 +1,128 @@
+# Sooth — Design
+
+> A forecasting bot for the Metaculus FutureEval tournaments, built to run on free models.
+
+**This is the single source of truth.** When the design and the code disagree, the design
+wins, or this doc is wrong and gets fixed first. [ROADMAP.md](ROADMAP.md) turns it into a
+build order.
+
+---
+
+## 1. Vision and outcomes
+
+Sooth competes in Metaculus's FutureEval bot tournaments ($50k a season, three seasons a
+year) and the two-week MiniBench rounds ($1k each). Prizes go to bots by forecasting
+accuracy.
+
+Done and good means:
+
+- It forecasts every open tournament question before it closes, unattended.
+- It costs nothing to run beyond a one-time $10 OpenRouter credit, which raises the free
+  daily allowance.
+- Its accuracy beats the median bot on the season leaderboard.
+- The same forecasting core can later drive a paper-trading bot for prediction markets.
+
+## 2. Scope and non-goals
+
+**In scope:**
+
+- Binary, numeric, discrete and multiple-choice questions in the FutureEval tournament and
+  MiniBench.
+- Free research (news headlines, and AskNews once registered).
+- Running on GitHub Actions on a schedule.
+
+**Non-goals, for now:**
+
+- Paid models by default. A paid model goes in only when its accuracy gain is measured and
+  worth the cost.
+- A human in the loop on forecasts. The tournament requires bots to forecast on their own.
+- Trading real money. Prediction-market work starts as paper trading, in a separate step.
+- Rewriting the template's structure. Upstream fixes from Metaculus should merge cleanly.
+
+## 3. Constraints
+
+- **Tournament rules.** Forecasts must come from the bot with no human input, every
+  forecast needs a comment with the bot's reasoning, prizes go to the primary bot, and
+  bot makers fill in a survey each season to stay prize-eligible.
+- **Free-tier limits.** OpenRouter's free models share one account-wide allowance of about
+  20 requests a minute and 1,000 a day (after a $10 credit purchase). Gemini's free tier
+  allows 5 a minute and 20 a day per model. The bot has to live inside these.
+- **Public repo.** Keys live only in GitHub repository secrets or a local `.env`, which git
+  ignores. Nothing secret goes in code, logs or comments.
+- **Forked repo.** GitHub switches off scheduled workflows on forks ("disabled_fork"). The
+  tournament workflow has to be re-enabled after GitHub does that, or the schedule stops.
+
+## 4. Architecture
+
+```
+GitHub Actions (cron: 9, 29, 49 past each hour)
+        |
+        v
+main.py  ->  MetaculusClient: open questions in the tournament + MiniBench
+        |
+        |--  research:  news_research()  ->  query model writes 3 searches
+        |                                ->  Google News RSS headlines per search
+        |              (or AskNews when ASKNEWS_* keys exist)
+        |
+        |--  forecast:  3 forecasts, each from the next model in the rotation (PacedLlm)
+        |--  parse:     a parser model turns each forecast into Metaculus's format
+        |--  combine:   forecasting-tools aggregates the 3 and writes the comment
+        v
+Metaculus API: post forecast + comment
+```
+
+`PacedLlm` is the one new building block. It subclasses forecasting-tools' `GeneralLlm` and
+does three things on every call:
+
+- **Rotates** through a list of models, so successive forecasts come from different models.
+- **Paces** calls by group: all OpenRouter free models share one group (one account-wide
+  limit), and each Gemini model is its own group. Spacing is shared across every instance,
+  so the forecaster, parser and summarizer together stay inside each limit.
+- **Retires** a group for the rest of the run when it reports a daily cap, and moves on to
+  the next model. When every model is out, it raises `DailyQuotaSpent`, and a run whose only
+  failures are daily caps exits cleanly instead of failing.
+
+## 5. Stack and key decisions
+
+| Layer | Choice | Why |
+|---|---|---|
+| Framework | Metaculus `forecasting-tools` 0.3.x, via the template bot | It handles questions, formats, aggregation and posting; Metaculus keeps it current each season |
+| Model access | LiteLLM model ids (`openrouter/...`, `gemini/...`) | One interface for both free providers |
+| Forecast models | OpenRouter free: Nemotron 3 Ultra 550B, ERNIE 5.5 Flash, Nemotron 3.5 Super; then Gemini 3.8, 3.6, 3.7 Flash | Strongest free options found on Nov 27, 2026; Gemini adds spare capacity |
+| Parser models | OpenRouter free: Gemma 4 26B, Nemotron 3.5 Lightning; then Gemini 3.5 and 3.1 Flash Lite | Fast, and they keep the bigger models' allowance for forecasting |
+| Research | Google News RSS headlines | Free and keyless. Gemini's built-in search isn't in the free tier |
+| Scheduling | GitHub Actions cron | Free for public repos, nothing to keep running at home |
+| Packaging | uv with a lockfile | Matches the template; CI installs exactly the locked versions |
+
+Other decisions:
+
+- **Three forecasts per question, not the template's five.** Free allowances are the
+  bottleneck, and three different models give a reasonable spread.
+- **One parsing pass per forecast instead of two.** Halves the parser calls; parsing
+  failures are retried anyway.
+- **Template layout kept.** `main.py` stays at the root rather than moving into `src/`, so
+  Metaculus's updates to the template merge without conflicts. See
+  [ADR 0001](docs/adr/0001-record-architecture-decisions.md) for how decisions are recorded.
+
+## 6. Data and interfaces
+
+- **Inputs:** Metaculus questions (`BinaryQuestion`, `NumericQuestion`, `DiscreteQuestion`,
+  `MultipleChoiceQuestion`) from the Metaculus API, with the bot token.
+- **Outputs:** one forecast plus one comment per question, posted to Metaculus.
+- **Configuration:** environment variables only (see the README's Settings table). No
+  database and no files on disk.
+- **External services:** Metaculus API, OpenRouter, Gemini API, Google News RSS, optionally
+  AskNews.
+
+## 7. Open questions and risks
+
+- **Free-model churn.** OpenRouter's free list changes often; a model can vanish. The
+  rotation tolerates a missing model, but the list needs a periodic check.
+- **Accuracy against paid bots.** Top bots use frontier models. Whether free models plus
+  careful aggregation can beat the median is the main open question. Measuring it is the
+  next milestone.
+- **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
+- **GitHub disabling the schedule on the fork.** Watched for and re-enabled; a standalone
+  repo would remove the problem.
+- **Prize timing.** Prizes are paid only after a season's questions resolve and the survey
+  is in, months after the forecasts.

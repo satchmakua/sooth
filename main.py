@@ -174,6 +174,14 @@ def is_daily_quota_error(exc: BaseException) -> bool:
             or "free-models-per-day" in text)
 
 
+def only_quota_errors(reports: list) -> bool:
+    """True when a run had failures and every one came from running out of daily requests.
+    Such a run isn't broken; the next run after the reset picks the questions back up."""
+    errors = [r for r in reports if isinstance(r, BaseException)]
+    return bool(errors) and all(is_daily_quota_error(e) or "PerDay" in repr(e)
+                                or "free-models-per-day" in repr(e) for e in errors)
+
+
 def _gemini_search_sync(prompt: str) -> str:
     key = os.getenv("GEMINI_API_KEY")
     if not key:
@@ -1002,15 +1010,13 @@ if __name__ == "__main__":
             )
         )
 
-    errors = [r for r in forecast_reports if isinstance(r, BaseException)]
-    quota_only = bool(errors) and all(is_daily_quota_error(e) or "PerDay" in repr(e) for e in errors)
     try:
         template_bot.log_report_summary(forecast_reports)
     except RuntimeError:
-        if not quota_only:
+        if not only_quota_errors(forecast_reports):
             raise
-        # Running out of free daily requests isn't a bug; the next run after the reset picks up.
-        logger.warning(f"{len(errors)} questions skipped: daily model requests are used up until the reset")
+        skipped = sum(isinstance(r, BaseException) for r in forecast_reports)
+        logger.warning(f"{skipped} questions skipped: daily model requests are used up until the reset")
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
