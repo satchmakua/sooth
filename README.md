@@ -4,7 +4,7 @@
 
 Sooth reads each open tournament question, pulls recent news on it, asks three different
 language models for a forecast, and posts the combined answer to Metaculus with its
-reasoning. It runs on GitHub Actions every 20 minutes, so nothing has to stay switched on.
+reasoning. It runs on GitHub Actions every 15 minutes, so nothing has to stay switched on.
 
 I built it on Metaculus's [template bot](https://github.com/Metaculus/metac-bot-template)
 and changed the parts that cost money. The template expects paid model and search keys.
@@ -20,8 +20,9 @@ two-week MiniBench rounds. It passed a full test run on Metaculus's practice que
 
 ## How it works
 
-1. **Find questions.** Every 20 minutes it asks Metaculus for open questions in the current
-   tournament and MiniBench that it hasn't answered yet.
+1. **Find questions.** Every 15 minutes it asks Metaculus for open questions in the current
+   tournament and MiniBench that it hasn't answered yet. A tournament question stays open
+   for only a few hours, so the checks have to be frequent.
 2. **Research.** A small model writes three search queries, and the bot pulls the newest
    Google News headlines for each. With AskNews keys set it uses AskNews instead, which
    Metaculus gives registered bots for free.
@@ -58,7 +59,27 @@ uv run python main.py --mode test_questions
 
 That forecasts Metaculus's practice questions, which don't count toward any score. To run
 it in the cloud instead, add `METACULUS_TOKEN`, `OPENROUTER_API_KEY` and `GEMINI_API_KEY`
-as repository secrets on GitHub and turn on the workflows under **Actions**.
+as repository secrets on GitHub, turn on the workflows under **Actions**, and set up the
+schedule below.
+
+### Schedule
+
+GitHub's built-in schedule is best-effort: on this repo it started the tournament workflow
+once in its first eleven hours. So a free [cron-job.org](https://cron-job.org) job starts
+the workflow through GitHub's API every 15 minutes, and the workflow's own `schedule:` stays
+on as a backup.
+
+| Setting | Value |
+|---|---|
+| URL | `https://api.github.com/repos/OWNER/REPO/actions/workflows/run_bot_on_tournament.yaml/dispatches` |
+| Method and body | `POST` with `{"ref":"main"}` |
+| Headers | `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `Content-Type: application/json` |
+| Login | HTTP basic auth: a GitHub username, and as the password a fine-grained token for this repo only, with Actions read and write |
+| Schedule | Every 15 minutes |
+
+A test call returns `204 No Content`, and the run shows up under **Actions** as a
+`workflow_dispatch` run. Only one run goes at a time, and questions already answered are
+skipped, so the extra runs are cheap.
 
 ### Commands
 
@@ -91,7 +112,7 @@ as repository secrets on GitHub and turn on the workflows under **Actions**.
 ## Tech stack
 
 Python 3.11 · Metaculus [forecasting-tools](https://github.com/Metaculus/forecasting-tools) ·
-LiteLLM · OpenRouter and Gemini free tiers · uv · GitHub Actions
+LiteLLM · OpenRouter and Gemini free tiers · uv · GitHub Actions · cron-job.org
 
 ## License
 
