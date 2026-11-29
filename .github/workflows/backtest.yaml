@@ -28,6 +28,9 @@ jobs:
     timeout-minutes: 240
     env:
       METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+      # A personal account's token, only for reading resolved questions: a bot account's
+      # token can't see their outcomes or the community's forecasts.
+      METACULUS_DATA_TOKEN: ${{ secrets.METACULUS_DATA_TOKEN }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       SOOTH_FORECAST_MODELS: openrouter/nvidia/nemotron-3-ultra-550b-a55b,openrouter/baidu/ernie-5.5-flash-preview:free,openrouter/nvidia/nemotron-3.5-super-vl
       SOOTH_PARSER_MODELS: openrouter/google/gemma-4-26b-a4b-it,openrouter/nvidia/nemotron-3.5-lightning

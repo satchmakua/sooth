@@ -16,7 +16,9 @@ but not its text, which stays on Metaculus: `suite` fetches the text again for e
 `baseline` saves a finished run's scores in the form `gatecheck gate` compares against, and
 optionally every question's forecasts and scores as a CSV.
 
-`pick` and `suite` need METACULUS_TOKEN.
+`pick` and `suite` need METACULUS_DATA_TOKEN, a personal Metaculus account's API token. A
+bot account's token can't see outcomes of questions the bot didn't forecast, or the
+community's forecasts. The token is only used to read questions.
 """
 
 import argparse
@@ -142,9 +144,17 @@ def write_suite(tasks: list[dict], path: Path) -> None:
 
 
 def _client():
+    """A Metaculus client for reading resolved questions.
+
+    A bot account's token only sees the outcome and text of questions that bot forecast,
+    and not the community's forecasts, so picking needs a personal account's token in
+    METACULUS_DATA_TOKEN. It's only ever used to read. Without it, METACULUS_TOKEN is used.
+    """
+    import os
+
     from forecasting_tools import MetaculusClient
 
-    return MetaculusClient()
+    return MetaculusClient(token=os.getenv("METACULUS_DATA_TOKEN") or None)
 
 
 def _describe(q) -> str:
@@ -211,7 +221,9 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
             missing_in_a_row = missing_in_a_row + 1 if reason == MISSING_FIELDS else 0
             if missing_in_a_row == GIVE_UP_AFTER:
                 logger.error(f"{GIVE_UP_AFTER} question pages in a row have no outcome; "
-                             f"stopping. {_raw_fields(full)}")
+                             "stopping. A bot account's token only sees outcomes of questions "
+                             "the bot forecast: set METACULUS_DATA_TOKEN to a personal "
+                             f"account's token. {_raw_fields(full)}")
                 skipped[reason] += 1
                 break
         if reason:
