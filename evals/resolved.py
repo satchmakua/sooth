@@ -153,6 +153,21 @@ def _describe(q) -> str:
             f"forecasters={q.num_forecasters}")
 
 
+def _raw_fields(q) -> str:
+    """What the API sent about a question's status and outcome, to see what's missing."""
+    post = q.api_json or {}
+    inner = post.get("question") or {}
+    wanted = ("resol", "status", "outcome", "result", "reveal")
+    pick = lambda d: {k: str(v)[:80] for k, v in d.items() if any(w in k for w in wanted)}
+    return (f"post fields {pick(post)}; question fields {pick(inner)}; "
+            f"question keys {sorted(inner)}")
+
+
+# After this many question pages in a row still lack an outcome, the pick stops: the API is
+# leaving the field out for everything, and fetching the rest would only repeat it.
+GIVE_UP_AFTER = 5
+
+
 async def _candidates(client, after: date, pool: int) -> list:
     from forecasting_tools import ApiFilter
 
@@ -176,7 +191,7 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
     logger.info(f"{len(candidates)} resolved binary questions to consider")
     if candidates:
         logger.info(f"first in the list: {_describe(candidates[0])}")
-    picks, tasks, skipped, fetched = [], [], Counter(), 0
+    picks, tasks, skipped, fetched, missing_in_a_row = [], [], Counter(), 0, 0
     for question in candidates:
         if len(picks) == count:
             break
@@ -193,6 +208,12 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
             if fetched == 1:
                 logger.info(f"first page fetched: {_describe(full)}")
             reason = why_not(full, after)
+            missing_in_a_row = missing_in_a_row + 1 if reason == MISSING_FIELDS else 0
+            if missing_in_a_row == GIVE_UP_AFTER:
+                logger.error(f"{GIVE_UP_AFTER} question pages in a row have no outcome; "
+                             f"stopping. {_raw_fields(full)}")
+                skipped[reason] += 1
+                break
         if reason:
             skipped[reason] += 1
             continue
