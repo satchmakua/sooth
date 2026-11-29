@@ -91,6 +91,30 @@ does three things on every call:
   the next model. When every model is out, it raises `DailyQuotaSpent`, and a run whose only
   failures are daily caps exits cleanly instead of failing.
 
+### The backtest
+
+Tournament questions take weeks or months to resolve, so the bot's accuracy is measured on
+questions that already have: the same bot, forecasting each one as if it were an earlier day.
+
+```
+backtest.yaml on GitHub Actions, started by hand
+        |
+        v
+evals/resolved.py  ->  resolved yes/no questions, each with an as-of day a week after it
+        |              opened and the community's forecast on that day
+        v
+gatecheck run  ->  python:evals.forecast:forecast_one, once per question
+        |              main.py's bot with AS_OF set and publishing off:
+        |              headlines from before the as-of day, which the prompts call today
+        v
+gatecheck's probability grader: Brier and log score per question, means with intervals,
+the community's scores beside them, saved as the baseline later changes must beat
+```
+
+`AS_OF` is a context variable in `main.py`. Unset, which is always the case for the live
+bot, the research and prompts use the real date exactly as before. The reasoning behind the
+backtest's choices is in [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md).
+
 ## 5. Stack and key decisions
 
 | Layer | Choice | Why |
@@ -101,6 +125,7 @@ does three things on every call:
 | Parser models | OpenRouter free: Gemma 4 26B, Nemotron 3.5 Lightning; then Gemini 3.5 and 3.1 Flash Lite | Fast, and they keep the bigger models' allowance for forecasting |
 | Research | Google News RSS headlines | Free and keyless. Gemini's built-in search isn't in the free tier |
 | Scheduling | cron-job.org calls GitHub's workflow-dispatch API every 15 minutes; GitHub Actions cron as a backup | GitHub's cron alone ran once in eleven hours here, and questions close a few hours after opening. Both are free, and nothing runs at home. See [ADR 0002](docs/adr/0002-start-runs-from-an-outside-scheduler.md) |
+| Backtest | [gatecheck](https://github.com/satchmakua/gatecheck)'s `probability` grader on resolved questions, run on paid copies of the OpenRouter models | One harness scores it, gates later changes against a baseline, and puts the community beside it. Paid copies keep the backtest off the free allowance the live bot needs, for a dollar or two a run. See [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md) |
 | Packaging | uv with a lockfile | Matches the template; CI installs exactly the locked versions |
 
 Other decisions:
@@ -118,8 +143,11 @@ Other decisions:
 - **Inputs:** Metaculus questions (`BinaryQuestion`, `NumericQuestion`, `DiscreteQuestion`,
   `MultipleChoiceQuestion`) from the Metaculus API, with the bot token.
 - **Outputs:** one forecast plus one comment per question, posted to Metaculus.
-- **Configuration:** environment variables only (see the README's Settings table). No
-  database and no files on disk.
+- **Configuration:** environment variables only (see the README's Settings table). The live
+  bot keeps no database and no files on disk.
+- **Backtest files:** `evals/questions.json` holds the picked questions' ids, as-of days,
+  outcomes and community forecasts, but not their text, which is fetched from Metaculus for
+  each run. `evals/baseline.json` holds the scores to beat, in gatecheck's baseline format.
 - **External services:** Metaculus API, OpenRouter, Gemini API, Google News RSS, optionally
   AskNews, and cron-job.org to start the runs.
 
@@ -128,8 +156,13 @@ Other decisions:
 - **Free-model churn.** OpenRouter's free list changes often; a model can vanish. The
   rotation tolerates a missing model, but the list needs a periodic check.
 - **Accuracy against paid bots.** Top bots use frontier models. Whether free models plus
-  careful aggregation can beat the median is the main open question. Measuring it is the
-  next milestone.
+  careful aggregation can beat the median is the main open question. The backtest measures
+  the bot against the human community on resolved questions; the tournament leaderboard
+  measures it against the other bots.
+- **The backtest flatters the bot.** A model may already know how a question resolved from
+  its training data, and a question's text is today's, which may include clarifications
+  added after the as-of day. The honest number is the record on live tournament questions as
+  they resolve. The backtest is for comparing changes to the bot with each other.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
 - **The scheduler is one more service.** If cron-job.org stops calling, or the token it uses
   is revoked, only GitHub's late cron is left and questions get missed. The job's history

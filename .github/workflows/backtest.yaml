@@ -1,0 +1,72 @@
+# Backtest: the live bot, without posting, on Metaculus questions that have already
+# resolved, scored by gatecheck beside the community's forecasts. Started by hand.
+#
+# The forecasts come from paid copies of the bot's OpenRouter models where one exists, so a
+# backtest doesn't use up the free daily requests the live bot runs on. The Gemini spares
+# are left out for the same reason: their 20-a-day caps belong to the live bot. A full run
+# of 60 questions costs a dollar or two. See evals/ and docs/adr/0003.
+name: Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "Questions to run (the saved picks in evals/questions.json, or picked fresh)"
+        default: "60"
+      forecast:
+        description: "Forecast them (off: only pick the questions and build the suite)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      SOOTH_FORECAST_MODELS: openrouter/nvidia/nemotron-3-ultra-550b-a55b,openrouter/baidu/ernie-5.5-flash-preview:free,openrouter/nvidia/nemotron-3.5-super-vl
+      SOOTH_PARSER_MODELS: openrouter/google/gemma-4-26b-a4b-it,openrouter/nvidia/nemotron-3.5-lightning
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.1"
+      - name: Install
+        run: uv sync --locked --group evals
+      - name: Build the suite from the saved picks, or pick questions
+        run: |
+          if [ -f evals/questions.json ]; then
+            uv run python -m evals.resolved suite --questions evals/questions.json \
+              --out build/sooth-resolved.yaml --limit "${{ inputs.count }}"
+          else
+            uv run python -m evals.resolved pick --count "${{ inputs.count }}" \
+              --out build/questions.json --suite build/sooth-resolved.yaml
+          fi
+      - name: Spend before
+        if: inputs.forecast
+        run: uv run python -m evals.spend
+      - name: Forecast and score
+        if: inputs.forecast
+        run: uv run gatecheck run --suites build/sooth-resolved.yaml --out build/results --concurrency 3
+      - name: Spend after
+        if: always() && inputs.forecast
+        run: uv run python -m evals.spend
+      - name: Save the scores as a baseline
+        if: inputs.forecast
+        run: uv run python -m evals.resolved baseline --run "build/results/run-*.json" --out build/baseline.json
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest
+          path: build/
+          retention-days: 14
