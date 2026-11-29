@@ -1,9 +1,10 @@
 import argparse
 import asyncio
+import contextvars
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 
 import xml.etree.ElementTree as ET
@@ -234,11 +235,27 @@ async def gemini_search_research(prompt: str) -> str:
 
 NEWS_RSS = "https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
 
+# A backtest forecasts a resolved question as if it were an earlier day. While AS_OF holds
+# that date, news research returns only headlines published before it, and the prompts'
+# "today" is that date. Unset (the live bot), both use the real date.
+AS_OF: contextvars.ContextVar[date | None] = contextvars.ContextVar("AS_OF", default=None)
 
-def _headlines(query: str, limit: int = 8) -> list[str]:
-    """Recent Google News headlines for a query, newest first, as 'date | source | title' lines."""
+
+def forecast_date() -> str:
+    """The date the prompts call today: the real one, or a backtest's as-of date."""
+    as_of = AS_OF.get()
+    return as_of.isoformat() if as_of else datetime.now().strftime("%Y-%m-%d")
+
+
+def _headlines(query: str, limit: int = 8, before: date | None = None) -> list[str]:
+    """Recent Google News headlines for a query, newest first, as 'date | source | title' lines.
+
+    With `before`, the search asks Google News for articles published before that day, and
+    any that come back dated on or after it, or with no date, are dropped.
+    """
+    search = f"{query} before:{before.isoformat()}" if before else query
     try:
-        resp = requests.get(NEWS_RSS.format(q=quote_plus(query)), timeout=30,
+        resp = requests.get(NEWS_RSS.format(q=quote_plus(search)), timeout=30,
                             headers={"user-agent": "Mozilla/5.0 (compatible; sooth-forecaster)"})
         root = ET.fromstring(resp.content)
     except (requests.RequestException, ET.ParseError) as exc:
@@ -252,6 +269,8 @@ def _headlines(query: str, limit: int = 8) -> list[str]:
             stamp = parsedate_to_datetime(when)
         except (TypeError, ValueError):
             stamp = None
+        if before and (stamp is None or stamp.date() >= before):
+            continue
         source = item.find("source")
         src = source.text.strip() if source is not None and source.text else ""
         if title:
@@ -278,9 +297,15 @@ async def news_research(question: MetaculusQuestion, query_llm: GeneralLlm) -> s
         logger.warning(f"query writing failed: {exc}")
         queries = []
     queries = queries or [question.question_text[:120]]
-    results = await asyncio.gather(*(asyncio.to_thread(_headlines, q) for q in queries))
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    parts = [f"Recent news headlines (pulled {today}; date | source | headline):"]
+    as_of = AS_OF.get()
+    limit = {"before": as_of} if as_of else {}
+    results = await asyncio.gather(*(asyncio.to_thread(_headlines, q, **limit) for q in queries))
+    if as_of:
+        parts = [f"Recent news headlines (published before {as_of.isoformat()}; "
+                 "date | source | headline):"]
+    else:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        parts = [f"Recent news headlines (pulled {today}; date | source | headline):"]
     for q, lines in zip(queries, results):
         parts.append(f"\nSearch: {q}\n" + ("\n".join(lines) if lines else "(no results)"))
     return "\n".join(parts)
@@ -459,7 +484,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {forecast_date()}.
 
             Before answering you write:
             (a) The time left until the outcome to the question is known.
@@ -529,7 +554,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {forecast_date()}.
 
             Before answering you write:
             (a) The time left until the outcome to the question is known.
@@ -607,7 +632,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {forecast_date()}.
 
             {lower_bound_message}
             {upper_bound_message}
@@ -701,7 +726,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {forecast_date()}.
 
             {lower_bound_message}
             {upper_bound_message}

@@ -24,6 +24,10 @@ dev = [
     "ipykernel>=6.29.5,<7",
     "pytest>=8,<9",
 ]
+# The backtest on resolved questions (evals/): gatecheck runs it and scores the forecasts.
+evals = [
+    "gatecheck @ git+https://github.com/satchmakua/gatecheck@9868181381e23b8ce21b2a81541337f271ea773b",
+]
 
 [tool.uv]
 exclude-newer = "7 days"

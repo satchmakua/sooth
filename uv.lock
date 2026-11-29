@@ -694,6 +694,16 @@ wheels = [
 ]
 
 [[package]]
+name = "gatecheck"
+version = "0.3.0"
+source = { git = "https://github.com/satchmakua/gatecheck?rev=9868181381e23b8ce21b2a81541337f271ea773b#9868181381e23b8ce21b2a81541337f271ea773b" }
+dependencies = [
+    { name = "httpx" },
+    { name = "jsonschema" },
+    { name = "pyyaml" },
+]
+
+[[package]]
 name = "h11"
 version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2185,6 +2195,9 @@ dev = [
     { name = "ipykernel" },
     { name = "pytest" },
 ]
+evals = [
+    { name = "gatecheck" },
+]
 integrations = [
     { name = "lightningrod-ai" },
     { name = "metaculus-bot-review" },
@@ -2206,6 +2219,7 @@ dev = [
     { name = "ipykernel", specifier = ">=6.29.5,<7" },
     { name = "pytest", specifier = ">=8,<9" },
 ]
+evals = [{ name = "gatecheck", git = "https://github.com/satchmakua/gatecheck?rev=9868181381e23b8ce21b2a81541337f271ea773b" }]
 integrations = [
     { name = "lightningrod-ai", specifier = ">=0.1.14,<0.2" },
     { name = "metaculus-bot-review", specifier = ">=0.1.1,<0.2" },

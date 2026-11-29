@@ -102,6 +102,26 @@ skipped, so the extra runs are cheap.
 | `SOOTH_RESEARCHER` | AskNews if its keys are set, otherwise headlines | Research source |
 | `SOOTH_OPENROUTER_GAP`, `SOOTH_FORECAST_GAP`, `SOOTH_PARSER_GAP` | `3.5`, `13`, `7` seconds | Spacing between calls |
 
+## Backtest
+
+Tournament questions take months to resolve, so the bot is also scored on Metaculus
+questions that already have. It forecasts each one as of a week after the question opened,
+reading only headlines published before that day, and never posts.
+[gatecheck](https://github.com/satchmakua/gatecheck) scores each forecast against the
+outcome with the Brier score (0 is perfect, 0.25 is always saying 50%), beside the
+community's forecast from the same day.
+
+```bash
+gh workflow run backtest.yaml            # 60 questions, about an hour, a dollar or two
+```
+
+The run uses paid copies of the bot's OpenRouter models, so it leaves the free daily
+allowance to the live bot. Its report, the forecasts and the scores come back as the run's
+`backtest` artifact. The picked questions are in `evals/questions.json` and the scores to beat
+in `evals/baseline.json`. A model may already know some outcomes from training, so this
+score flatters the bot a little; it's for comparing versions of the bot. The reasoning is in
+[ADR 0003](docs/adr/0003-backtest-through-gatecheck.md).
+
 ## Project docs
 
 | Doc | What's in it |
@@ -114,7 +134,7 @@ skipped, so the extra runs are cheap.
 ## Tech stack
 
 Python 3.11 · Metaculus [forecasting-tools](https://github.com/Metaculus/forecasting-tools) ·
-LiteLLM · OpenRouter and Gemini free tiers · uv · GitHub Actions · cron-job.org
+LiteLLM · OpenRouter and Gemini free tiers · uv · GitHub Actions · cron-job.org · gatecheck
 
 ## License
 
