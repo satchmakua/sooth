@@ -1,4 +1,5 @@
-# CI: install from the lockfile and run the offline tests on every push and pull request.
+# CI: install from the lockfile, lint, check the docstrings and types, and run the offline
+# tests on every push and pull request.
 # The tests make no network calls and need no keys.
 name: CI
 
@@ -21,5 +22,11 @@ jobs:
           version: "0.13.1"
       - name: Install
         run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check .
+      - name: Docstrings
+        run: uv run pydoclint main.py evals
+      - name: Typecheck
+        run: uv run mypy
       - name: Test
         run: uv run pytest -q

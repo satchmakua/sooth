@@ -4,15 +4,13 @@ forecasts without posting, and how resolved questions are picked. No network, no
 import asyncio
 import json
 import types
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import yaml
 
 import main
 from evals import forecast, resolved
-
-UTC = timezone.utc
 
 RSS = """<?xml version="1.0"?><rss><channel>
 <item><title>Before the cutoff</title><pubDate>Tue, 28 Jul 2026 09:00:00 GMT</pubDate><source>A</source></item>

@@ -1,14 +1,20 @@
+"""Sooth: a forecasting bot for the Metaculus FutureEval tournaments that runs on free models.
+
+It is the Metaculus template bot plus free-model rotation and pacing (`PacedLlm`), handling
+for the free tiers' daily caps, and free news research from Google News headlines. The
+README lists the run modes and the settings.
+"""
+
 import argparse
 import asyncio
 import contextvars
 import logging
 import os
 import time
-from datetime import date, datetime, timezone
-from typing import Literal
-
 import xml.etree.ElementTree as ET
+from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote_plus
 
 import dotenv
@@ -24,9 +30,14 @@ from bot_helpers import (
 
 silence_noisy_dependencies()
 
-from forecasting_tools import (
+from forecasting_tools import (  # noqa: E402 - after silence_noisy_dependencies(), on purpose
     AskNewsSearcher,
+    BinaryPrediction,
     BinaryQuestion,
+    ConditionalPrediction,
+    ConditionalQuestion,
+    DatePercentile,
+    DateQuestion,
     ForecastBot,
     GeneralLlm,
     MetaculusClient,
@@ -34,20 +45,19 @@ from forecasting_tools import (
     MultipleChoiceQuestion,
     NumericDistribution,
     NumericQuestion,
-    DateQuestion,
-    DatePercentile,
     Percentile,
-    ConditionalQuestion,
-    ConditionalPrediction,
-    PredictionTypes,
-    PredictionAffirmed,
-    BinaryPrediction,
     PredictedOptionList,
+    PredictionAffirmed,
+    PredictionTypes,
     ReasonedPrediction,
     SmartSearcher,
     clean_indents,
     structure_output,
 )
+
+if TYPE_CHECKING:
+    from forecasting_tools.ai_models.general_llm import ModelInputType
+    from litellm import ModelResponse
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
@@ -96,7 +106,16 @@ PARSER_MODEL = PARSER_MODELS[0]
 
 
 def pace_for(model: str) -> tuple[str, float]:
-    """(pacing group, seconds between calls in that group) for a model id."""
+    """The pacing group a model's calls share, and the seconds to leave between them.
+
+    Free OpenRouter models share one account-wide group; each Gemini model is its own group.
+
+    Args:
+        model: The model id.
+
+    Returns:
+        The group and the gap in seconds; the gaps come from the `SOOTH_*_GAP` settings.
+    """
     if model.startswith("openrouter/") and model.endswith(":free"):
         return "openrouter-free", float(os.getenv("SOOTH_OPENROUTER_GAP", "3.5"))
     if model.startswith("gemini/") and "lite" in model:
@@ -106,9 +125,14 @@ def pace_for(model: str) -> tuple[str, float]:
     return model, 0.5
 
 
-def build_llms() -> dict:
+def build_llms() -> dict[str, Any]:
     """The bot's models: paced forecasters, paced parsers, and free headline research.
-    AskNews (free for registered tournament bots) replaces the headlines once its keys exist."""
+
+    AskNews (free for registered tournament bots) replaces the headlines once its keys exist.
+
+    Returns:
+        The models by role: default, summarizer, researcher and parser.
+    """
     researcher = os.getenv("SOOTH_RESEARCHER") or (
         "asknews/news-summaries" if os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET")
         else "news-search")
@@ -127,18 +151,22 @@ class PacedLlm(GeneralLlm):
     instance, so the forecaster, the parser, and the summarizer together stay inside each
     provider's free allowance. A model whose daily allowance runs out is skipped for the
     rest of the run, and the rotation moves on to the next one.
+
+    Args:
+        models: The models to rotate through, in order.
+        **kwargs: Passed on to GeneralLlm: the timeout, the allowed tries and the rest.
     """
 
-    _locks: dict = {}
-    _last_call: dict = {}
-    _spent_today: set = set()  # pacing groups out of daily requests during this run
+    _locks: dict[tuple[int, str], asyncio.Lock] = {}
+    _last_call: dict[str, float] = {}
+    _spent_today: set[str] = set()  # pacing groups out of daily requests during this run
 
-    def __init__(self, models: list[str], **kwargs):
+    def __init__(self, models: list[str], **kwargs: Any) -> None:
         super().__init__(model=models[0], **kwargs)
         self._models = list(models)
         self._turn = 0
 
-    async def _call_litellm(self, prompt):
+    async def _call_litellm(self, prompt: "ModelInputType") -> "ModelResponse":
         tried = 0
         while True:
             live = [m for m in self._models if pace_for(m)[0] not in PacedLlm._spent_today]
@@ -170,14 +198,30 @@ class DailyQuotaSpent(RuntimeError):
 
 
 def is_daily_quota_error(exc: BaseException) -> bool:
+    """Whether an error means a model's daily request allowance is spent.
+
+    Args:
+        exc: The error.
+
+    Returns:
+        Whether it is a DailyQuotaSpent, or a provider error naming a per-day limit.
+    """
     text = str(exc)
     return (isinstance(exc, DailyQuotaSpent) or "PerDay" in text or "per day" in text.lower()
             or "free-models-per-day" in text)
 
 
-def only_quota_errors(reports: list) -> bool:
+def only_quota_errors(reports: list[Any]) -> bool:
     """True when a run had failures and every one came from running out of daily requests.
-    Such a run isn't broken; the next run after the reset picks the questions back up."""
+
+    Such a run isn't broken; the next run after the reset picks the questions back up.
+
+    Args:
+        reports: The run's results: forecast reports, and the errors of questions that failed.
+
+    Returns:
+        Whether there was a failure, and every failure was a daily-cap one.
+    """
     errors = [r for r in reports if isinstance(r, BaseException)]
     return bool(errors) and all(is_daily_quota_error(e) or "PerDay" in repr(e)
                                 or "free-models-per-day" in repr(e) for e in errors)
@@ -188,7 +232,7 @@ def _gemini_search_sync(prompt: str) -> str:
     if not key:
         logger.warning("GEMINI_API_KEY is not set; skipping search research")
         return ""
-    body = {
+    body: dict[str, Any] = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "tools": [{"google_search": {}}],
         "generationConfig": {"maxOutputTokens": 6000},
@@ -226,8 +270,15 @@ def _gemini_search_sync(prompt: str) -> str:
 
 
 async def gemini_search_research(prompt: str) -> str:
-    """Research a question with Gemini plus live Google Search results (needs a paid Gemini tier)."""
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    """Research a question with Gemini plus live Google Search results (needs a paid Gemini tier).
+
+    Args:
+        prompt: The research prompt.
+
+    Returns:
+        The research and the sources searched; empty if no key is set or the search fails.
+    """
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
     full = (f"Today is {today}. Search the web for the most recent, relevant information, "
             f"then write the rundown.\n\n{prompt}")
     return await asyncio.to_thread(_gemini_search_sync, full)
@@ -242,7 +293,11 @@ AS_OF: contextvars.ContextVar[date | None] = contextvars.ContextVar("AS_OF", def
 
 
 def forecast_date() -> str:
-    """The date the prompts call today: the real one, or a backtest's as-of date."""
+    """The date the prompts call today: the real one, or a backtest's as-of date.
+
+    Returns:
+        The date, as YYYY-MM-DD.
+    """
     as_of = AS_OF.get()
     return as_of.isoformat() if as_of else datetime.now().strftime("%Y-%m-%d")
 
@@ -252,6 +307,14 @@ def _headlines(query: str, limit: int = 8, before: date | None = None) -> list[s
 
     With `before`, the search asks Google News for articles published before that day, and
     any that come back dated on or after it, or with no date, are dropped.
+
+    Args:
+        query: The search.
+        limit: The most headlines to return.
+        before: The day headlines must be published before; None for any day.
+
+    Returns:
+        The headlines; empty if the search fails.
     """
     search = f"{query} before:{before.isoformat()}" if before else query
     try:
@@ -275,12 +338,20 @@ def _headlines(query: str, limit: int = 8, before: date | None = None) -> list[s
         src = source.text.strip() if source is not None and source.text else ""
         if title:
             rows.append((stamp, f"{stamp:%Y-%m-%d} | {src} | {title}" if stamp else f"? | {src} | {title}"))
-    rows.sort(key=lambda r: r[0] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    rows.sort(key=lambda r: r[0] or datetime.min.replace(tzinfo=UTC), reverse=True)
     return [line for _, line in rows[:limit]]
 
 
 async def news_research(question: MetaculusQuestion, query_llm: GeneralLlm) -> str:
-    """Free research: have a small model write search queries, then pull recent headlines for each."""
+    """Free research: have a small model write search queries, then pull recent headlines for each.
+
+    Args:
+        question: The question.
+        query_llm: The model that writes the search queries.
+
+    Returns:
+        The headlines for each query, as research text.
+    """
     ask = clean_indents(
         f"""
         Write 3 short Google News search queries (2 to 6 words each) that would surface the newest
@@ -298,13 +369,13 @@ async def news_research(question: MetaculusQuestion, query_llm: GeneralLlm) -> s
         queries = []
     queries = queries or [question.question_text[:120]]
     as_of = AS_OF.get()
-    limit = {"before": as_of} if as_of else {}
+    limit: dict[str, Any] = {"before": as_of} if as_of else {}
     results = await asyncio.gather(*(asyncio.to_thread(_headlines, q, **limit) for q in queries))
     if as_of:
         parts = [f"Recent news headlines (published before {as_of.isoformat()}; "
                  "date | source | headline):"]
     else:
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today = datetime.now(UTC).strftime("%Y-%m-%d")
         parts = [f"Recent news headlines (pulled {today}; date | source | headline):"]
     for q, lines in zip(queries, results):
         parts.append(f"\nSearch: {q}\n" + ("\n".join(lines) if lines else "(no results)"))
@@ -384,7 +455,7 @@ class FallTemplateBot2026(ForecastBot):
     await self.rate_limiter.wait_till_able_to_acquire_resources(1) # 1 because it's consuming 1 request (use more if you are adding a token limit)
     ```
     Additionally OpenRouter has large rate limits immediately on account creation
-    """
+    """  # noqa: D205, D212, D415 - the template's own docstring, kept as upstream wrote it
 
     _max_concurrent_questions = (
         1  # Set this to whatever works for your search-provider/ai-model rate limits
@@ -396,6 +467,16 @@ class FallTemplateBot2026(ForecastBot):
     ##################################### RESEARCH #####################################
 
     async def run_research(self, question: MetaculusQuestion) -> str:
+        """Research a question with the configured researcher.
+
+        That is a model, AskNews, a smart searcher, Gemini search, or the free news headlines.
+
+        Args:
+            question: The question.
+
+        Returns:
+            The research; empty when research is off.
+        """
         async with self._concurrency_limiter:
             research = ""
             researcher = self.get_llm("researcher")
@@ -822,6 +903,8 @@ class FallTemplateBot2026(ForecastBot):
     def _create_upper_and_lower_bound_messages(
         self, question: NumericQuestion | DateQuestion
     ) -> tuple[str, str]:
+        upper_bound_number: float | str  # a date question's bounds are ISO dates
+        lower_bound_number: float | str
         if isinstance(question, NumericQuestion):
             if question.nominal_upper_bound is not None:
                 upper_bound_number = question.nominal_upper_bound
@@ -902,7 +985,7 @@ class FallTemplateBot2026(ForecastBot):
         ):
             # TODO: add option to not affirm current parent/child forecasts, create new forecast
             previous_forecast = previous_forecasts[-1]
-            current_utc_time = datetime.now(timezone.utc)
+            current_utc_time = datetime.now(UTC)
             if (
                 previous_forecast.timestamp_end is None
                 or previous_forecast.timestamp_end > current_utc_time

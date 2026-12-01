@@ -21,6 +21,8 @@ bot account's token can't see outcomes of questions the bot didn't forecast, or 
 community's forecasts. The token is only used to read questions.
 """
 
+from __future__ import annotations
+
 import argparse
 import asyncio
 import glob
@@ -28,10 +30,14 @@ import json
 import logging
 import sys
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
+
+if TYPE_CHECKING:
+    from forecasting_tools import BinaryQuestion, MetaculusClient
 
 SUITE = "sooth-resolved"
 TARGET = "python:evals.forecast:forecast_one"
@@ -43,11 +49,19 @@ logger = logging.getLogger("evals.resolved")
 
 
 def as_of_day(opened: datetime) -> date:
+    """The day a question is forecast as of: a week after it opened.
+
+    Args:
+        opened: When it opened.
+
+    Returns:
+        The day.
+    """
     return (opened + LEAD).date()
 
 
 def _midnight(day: date) -> datetime:
-    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
 
 # Reasons a question can't be backtested. The first two can come from a list view that
@@ -61,11 +75,18 @@ CLOSED = "closed to forecasts before the as-of day"
 FEW_FORECASTERS = "fewer than 20 forecasters"
 
 
-def why_not(question, after: date) -> str | None:
+def why_not(question: BinaryQuestion, after: date) -> str | None:
     """Why a resolved question can't be backtested fairly, or None when it can.
 
     `question` is a forecasting-tools BinaryQuestion whose API JSON holds the community
     forecast's history.
+
+    Args:
+        question: The question.
+        after: The start date; the question must resolve after it.
+
+    Returns:
+        The reason, or None.
     """
     outcome = question.resolution_string
     opened, resolved = question.open_time, question.actual_resolution_time
@@ -91,13 +112,23 @@ def why_not(question, after: date) -> str | None:
     return None
 
 
-def choose(question, after: date) -> dict | None:
-    """The pick for a resolved question, or None when it can't be backtested fairly."""
+def choose(question: BinaryQuestion, after: date) -> dict[str, Any] | None:
+    """The pick for a resolved question, or None when it can't be backtested fairly.
+
+    Args:
+        question: The question.
+        after: The start date.
+
+    Returns:
+        Its ids, URL, title, dates, outcome and community forecast; or None.
+    """
     if why_not(question, after) is not None:
         return None
-    opened, resolved = question.open_time, question.actual_resolution_time
+    # why_not() has checked that both times and the community forecast are there.
+    opened, resolved = (
+        cast(datetime, question.open_time), cast(datetime, question.actual_resolution_time))
     day = as_of_day(opened)
-    community = question.get_cp_at_time(_midnight(day))
+    community = cast(float, question.get_cp_at_time(_midnight(day)))
     return {
         "post_id": question.id_of_post,
         "question_id": question.id_of_question,
@@ -111,8 +142,16 @@ def choose(question, after: date) -> dict | None:
     }
 
 
-def task_for(pick: dict, question) -> dict:
-    """One gatecheck task: the question as the bot sees it, graded against its outcome."""
+def task_for(pick: dict[str, Any], question: BinaryQuestion) -> dict[str, Any]:
+    """One gatecheck task: the question as the bot sees it, graded against its outcome.
+
+    Args:
+        pick: The pick.
+        question: The question, fetched again for its text.
+
+    Returns:
+        The task.
+    """
     return {
         "id": f"q{pick['post_id']}",
         "input": {
@@ -130,7 +169,13 @@ def task_for(pick: dict, question) -> dict:
     }
 
 
-def write_suite(tasks: list[dict], path: Path) -> None:
+def write_suite(tasks: list[dict[str, Any]], path: Path) -> None:
+    """Write the gatecheck suite for the tasks, as YAML.
+
+    Args:
+        tasks: The tasks.
+        path: Where to write it.
+    """
     suite = {
         "name": SUITE,
         "description": ("Resolved Metaculus questions, each forecast as of a week after it "
@@ -143,12 +188,15 @@ def write_suite(tasks: list[dict], path: Path) -> None:
                     encoding="utf-8")
 
 
-def _client():
+def _client() -> MetaculusClient:
     """A Metaculus client for reading resolved questions.
 
     A bot account's token only sees the outcome and text of questions that bot forecast,
     and not the community's forecasts, so picking needs a personal account's token in
     METACULUS_DATA_TOKEN. It's only ever used to read. Without it, METACULUS_TOKEN is used.
+
+    Returns:
+        The client.
     """
     import os
 
@@ -157,18 +205,28 @@ def _client():
     return MetaculusClient(token=os.getenv("METACULUS_DATA_TOKEN") or None)
 
 
-def _describe(q) -> str:
+def _describe(q: BinaryQuestion) -> str:
     return (f"post {q.id_of_post}: resolution={q.resolution_string!r} opened={q.open_time} "
             f"resolved={q.actual_resolution_time} closes={q.close_time} "
             f"forecasters={q.num_forecasters}")
 
 
-def _raw_fields(q) -> str:
-    """What the API sent about a question's status and outcome, to see what's missing."""
+def _raw_fields(q: BinaryQuestion) -> str:
+    """What the API sent about a question's status and outcome, to see what's missing.
+
+    Args:
+        q: The question.
+
+    Returns:
+        The fields, on one line.
+    """
     post = q.api_json or {}
     inner = post.get("question") or {}
     wanted = ("resol", "status", "outcome", "result", "reveal")
-    pick = lambda d: {k: str(v)[:80] for k, v in d.items() if any(w in k for w in wanted)}
+
+    def pick(d: dict[str, Any]) -> dict[str, str]:
+        return {k: str(v)[:80] for k, v in d.items() if any(w in k for w in wanted)}
+
     return (f"post fields {pick(post)}; question fields {pick(inner)}; "
             f"question keys {sorted(inner)}")
 
@@ -178,7 +236,7 @@ def _raw_fields(q) -> str:
 GIVE_UP_AFTER = 5
 
 
-async def _candidates(client, after: date, pool: int) -> list:
+async def _candidates(client: MetaculusClient, after: date, pool: int) -> list[BinaryQuestion]:
     from forecasting_tools import ApiFilter
 
     api_filter = ApiFilter(
@@ -191,16 +249,36 @@ async def _candidates(client, after: date, pool: int) -> list:
     )
     found = await client.get_questions_matching_filter(
         api_filter, num_questions=pool, error_if_question_target_missed=False)
-    return [q for q in found if q.actual_resolution_time is not None]
+    # The filter asks for binary questions only.
+    return [cast("BinaryQuestion", q) for q in found if q.actual_resolution_time is not None]
 
 
 def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> int:
+    """Pick resolved questions to backtest, most recently resolved first, and save them.
+
+    A question whose list entry lacks its outcome or community forecast is fetched again in
+    full before it's ruled out; after five such pages in a row without an outcome, the pick
+    stops.
+
+    Args:
+        count: How many to pick.
+        after: Only questions resolved after this day qualify.
+        pool: How many candidates to look through.
+        out: Where to write the picks.
+        suite: Where to also write the gatecheck suite; None for no suite.
+
+    Returns:
+        The exit status: 0, or 1 when nothing qualified.
+    """
     client = _client()
     candidates = asyncio.run(_candidates(client, after, pool))
-    candidates.sort(key=lambda q: q.actual_resolution_time, reverse=True)
+    candidates.sort(key=lambda q: cast(datetime, q.actual_resolution_time), reverse=True)
     logger.info(f"{len(candidates)} resolved binary questions to consider")
     if candidates:
         logger.info(f"first in the list: {_describe(candidates[0])}")
+    picks: list[dict[str, Any]]
+    tasks: list[dict[str, Any]]
+    skipped: Counter[str]
     picks, tasks, skipped, fetched, missing_in_a_row = [], [], Counter(), 0, 0
     for question in candidates:
         if len(picks) == count:
@@ -209,7 +287,8 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
         if reason in (MISSING_FIELDS, NO_COMMUNITY):
             # The list view can leave these out; the question's own page has them.
             try:
-                full = client.get_question_by_post_id(question.id_of_post)
+                full = cast("BinaryQuestion", client.get_question_by_post_id(
+                    cast(int, question.id_of_post)))
             except Exception as exc:  # one bad post shouldn't end the pick
                 logger.warning(f"post {question.id_of_post}: {exc}")
                 skipped["its page couldn't be fetched"] += 1
@@ -224,12 +303,12 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
                              "stopping. A bot account's token only sees outcomes of questions "
                              "the bot forecast: set METACULUS_DATA_TOKEN to a personal "
                              f"account's token. {_raw_fields(full)}")
-                skipped[reason] += 1
+                skipped[cast(str, reason)] += 1  # MISSING_FIELDS
                 break
         if reason:
             skipped[reason] += 1
             continue
-        chosen = choose(full, after)
+        chosen = cast(dict[str, Any], choose(full, after))  # why_not was None just above
         picks.append(chosen)
         tasks.append(task_for(chosen, full))
     logger.info(f"picked {len(picks)}, after fetching {fetched} question pages")
@@ -247,11 +326,21 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
 
 
 def suite_from(questions: Path, out: Path, limit: int | None) -> int:
+    """Write the gatecheck suite for picked questions, fetching each one's text again.
+
+    Args:
+        questions: The picks file.
+        out: Where to write the suite.
+        limit: How many picks to use; None for all.
+
+    Returns:
+        The exit status, 0.
+    """
     picks = json.loads(questions.read_text(encoding="utf-8"))["picks"][:limit]
     client = _client()
     tasks = []
     for p in picks:
-        tasks.append(task_for(p, client.get_question_by_post_id(p["post_id"])))
+        tasks.append(task_for(p, cast("BinaryQuestion", client.get_question_by_post_id(p["post_id"]))))
     write_suite(tasks, out)
     logger.info(f"wrote {len(tasks)} tasks -> {out}")
     return 0
@@ -261,12 +350,20 @@ FORECAST_COLUMNS = ["post_id", "url", "as_of", "outcome", "community", "sooth", 
                     "brier", "community_brier", "error"]
 
 
-def forecast_rows(results: list[dict]) -> list[dict]:
-    """One row per question from a run's results: what Sooth said, what happened, the scores."""
+def forecast_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per question from a run's results: what Sooth said, what happened, the scores.
+
+    Args:
+        results: The run report's results.
+
+    Returns:
+        The rows.
+    """
     rows = []
     for r in results:
         item = json.loads(r.get("prompt") or "{}")
-        grade = next((g for g in r.get("grades", []) if g.get("grader") == "probability"), {})
+        grade: dict[str, Any] = next(
+            (g for g in r.get("grades", []) if g.get("grader") == "probability"), {})
         m = grade.get("metrics") or {}
         try:
             forecasts = json.loads(r.get("output") or "{}").get("forecasts", [])
@@ -276,7 +373,7 @@ def forecast_rows(results: list[dict]) -> list[dict]:
             "post_id": item.get("post_id"),
             "url": item.get("url"),
             "as_of": item.get("as_of"),
-            "outcome": {1: "yes", 0: "no"}.get(m.get("outcome"), ""),
+            "outcome": {1: "yes", 0: "no"}.get(cast(int, m.get("outcome")), ""),
             "community": m.get("ref_p", ""),
             "sooth": m.get("p", ""),
             "forecasts": " ".join(str(f) for f in forecasts),
@@ -296,6 +393,14 @@ def baseline(run: str, out: Path, forecasts: Path | None = None) -> int:
     """A gatecheck baseline from a finished run's JSON report, without running it again.
 
     With `forecasts`, also writes every question's forecast and scores there as CSV.
+
+    Args:
+        run: The run report, or a pattern whose newest match is used.
+        out: Where to write the baseline.
+        forecasts: Where to write the CSV; None for none.
+
+    Returns:
+        The exit status: 0, or 1 when no report matches.
     """
     path = _latest(run)
     if path is None:
@@ -323,7 +428,15 @@ def baseline(run: str, out: Path, forecasts: Path | None = None) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
+    """Run the `pick`, `suite` or `baseline` command.
+
+    Args:
+        argv: The arguments; None for `sys.argv`.
+
+    Returns:
+        The command's exit status.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     ap = argparse.ArgumentParser(prog="python -m evals.resolved", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)

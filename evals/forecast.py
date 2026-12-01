@@ -11,6 +11,7 @@ live bot's: the same research, prompts, models, rotation and combining. Two thin
 
 import re
 from datetime import date
+from typing import Any
 
 from forecasting_tools import BinaryQuestion
 
@@ -20,8 +21,15 @@ import main
 _FORECASTER = re.compile(r"\*Forecaster \d+\*:\s*([0-9.]+)%")
 
 
-def question_from(item: dict) -> BinaryQuestion:
-    """The bot's view of a question: its text and criteria, nothing about its outcome."""
+def question_from(item: dict[str, Any]) -> BinaryQuestion:
+    """The bot's view of a question: its text and criteria, nothing about its outcome.
+
+    Args:
+        item: The task's input: the question's text, ids, URL and background.
+
+    Returns:
+        The question.
+    """
     return BinaryQuestion(
         question_text=item["question"],
         id_of_post=item.get("post_id"),
@@ -35,7 +43,11 @@ def question_from(item: dict) -> BinaryQuestion:
 
 
 def make_bot() -> main.FallTemplateBot2026:
-    """The live bot's settings, with publishing off."""
+    """The live bot's settings, with publishing off.
+
+    Returns:
+        The bot.
+    """
     return main.FallTemplateBot2026(
         research_reports_per_question=1,
         predictions_per_research_report=main.FORECASTS_PER_QUESTION,
@@ -48,11 +60,17 @@ def make_bot() -> main.FallTemplateBot2026:
     )
 
 
-async def forecast_one(item: dict) -> dict:
+async def forecast_one(item: dict[str, Any]) -> dict[str, Any]:
     """Sooth's combined forecast for one question, as of the task's `as_of` day.
 
     Returns the probability gatecheck scores, plus each model's own forecast, so ways of
     combining them can be compared later without asking the models again.
+
+    Args:
+        item: The task's input, with its `as_of` day.
+
+    Returns:
+        The probability, each model's forecast, and the as-of day.
     """
     as_of = date.fromisoformat(str(item["as_of"]))
     token = main.AS_OF.set(as_of)

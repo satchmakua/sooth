@@ -12,6 +12,11 @@ import requests
 
 
 def main() -> int:
+    """Print what the OpenRouter key has spent so far, and what it has left.
+
+    Returns:
+        The exit status: 0, or 1 when the key is unset or its usage can't be read.
+    """
     key = os.getenv("OPENROUTER_API_KEY")
     if not key:
         print("OPENROUTER_API_KEY is not set")
