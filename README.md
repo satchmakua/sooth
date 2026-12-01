@@ -91,6 +91,9 @@ skipped, so the extra runs are cheap.
 | `uv run python main.py --mode test_questions` | Forecast the practice questions |
 | `uv run python main.py --mode metaculus_cup` | Forecast the Metaculus Cup (no prizes for bots; useful for comparison) |
 | `uv run pytest` | Run the offline tests (no keys or network needed) |
+| `uv run ruff check .` | Lint, docstrings included (Google style) |
+| `uv run pydoclint main.py evals` | Check the docstrings against the signatures |
+| `uv run mypy` | Type-check the bot and the evals (strict) |
 
 ### Settings
 

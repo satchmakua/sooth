@@ -22,7 +22,11 @@ integrations = [
 ]
 dev = [
     "ipykernel>=6.29.5,<7",
+    "mypy>=2.4,<3",
+    "pydoclint>=0.12,<0.13",
     "pytest>=8,<9",
+    "ruff>=0.17,<0.18",
+    "types-pyyaml>=6.0.12.20261122",
 ]
 # The backtest on resolved questions (evals/): gatecheck runs it and scores the forecasts.
 evals = [
@@ -32,6 +36,42 @@ evals = [
 [tool.uv]
 exclude-newer = "7 days"
 exclude-newer-package = { forecasting-tools = false }
+
+[tool.ruff]
+# The template's own files stay as upstream ships them, so template merges stay clean.
+extend-exclude = ["bot_helpers.py", "main_with_no_framework.py", "integrations"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "D"]
+ignore = ["D105", "D107"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+
+[tool.mypy]
+strict = true
+files = ["main.py", "evals"]
+
+[[tool.mypy.overrides]]
+# forecasting-tools ships no py.typed marker, but its code is typed: read its types.
+module = ["forecasting_tools", "forecasting_tools.*"]
+follow_untyped_imports = true
+
+[[tool.mypy.overrides]]
+# The template's helpers stay as upstream ships them (see ruff's exclude).
+module = ["bot_helpers"]
+ignore_errors = true
+
+[tool.pydoclint]
+style = "google"
+arg-type-hints-in-docstring = false
+check-return-types = false
+check-yield-types = false
+skip-checking-short-docstrings = false
+exclude = '\.git|\.venv|tests|bot_helpers\.py|main_with_no_framework\.py|integrations'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
