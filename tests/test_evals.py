@@ -148,7 +148,7 @@ def test_a_question_is_forecast_a_week_after_it_opened_against_that_days_communi
     q = fake_question()
     pick = resolved.choose(q, AFTER)
     assert pick["as_of"] == "2026-07-08"
-    assert q.cp_times == [datetime(2026, 7, 8, tzinfo=UTC)]  # the start of the as-of day
+    assert set(q.cp_times) == {datetime(2026, 7, 8, tzinfo=UTC)}  # the start of the as-of day
     assert pick["outcome"] == "yes"
     assert pick["community"] == 0.31
     assert pick["post_id"] == 41234
@@ -166,6 +166,44 @@ def test_a_question_is_forecast_a_week_after_it_opened_against_that_days_communi
 ])
 def test_questions_that_cant_be_backtested_fairly_are_skipped(kwargs):
     assert resolved.choose(fake_question(**kwargs), AFTER) is None
+
+
+@pytest.mark.parametrize("kwargs, reason", [
+    ({"outcome": None}, resolved.MISSING_FIELDS),
+    ({"outcome": "annulled"}, resolved.NOT_YES_OR_NO),
+    ({"resolved_at": "2026-06-30T00:00:00"}, resolved.TOO_EARLY),
+    ({"resolved_at": "2026-07-09T12:00:00"}, resolved.TOO_SOON),
+    ({"closed": "2026-07-05T00:00:00"}, resolved.CLOSED),
+    ({"forecasters": 5}, resolved.FEW_FORECASTERS),
+    ({"cp": None}, resolved.NO_COMMUNITY),
+    ({}, None),
+])
+def test_why_a_question_is_skipped(kwargs, reason):
+    assert resolved.why_not(fake_question(**kwargs), AFTER) == reason
+
+
+def test_pick_fetches_a_questions_page_when_the_list_leaves_fields_out(monkeypatch, tmp_path):
+    from_list = fake_question(outcome=None, cp_error=KeyError("history"))
+    page = fake_question()
+
+    class Client:
+        fetched = []
+
+        def get_question_by_post_id(self, post_id):
+            self.fetched.append(post_id)
+            return page
+
+    async def candidates(client, after, pool):
+        return [from_list]
+
+    monkeypatch.setattr(resolved, "_client", Client)
+    monkeypatch.setattr(resolved, "_candidates", candidates)
+    out, suite = tmp_path / "questions.json", tmp_path / "suite.yaml"
+    assert resolved.pick(1, AFTER, 10, out, suite) == 0
+    assert Client.fetched == [41234]
+    picks = json.loads(out.read_text(encoding="utf-8"))["picks"]
+    assert [p["post_id"] for p in picks] == [41234]
+    assert yaml.safe_load(suite.read_text(encoding="utf-8"))["tasks"][0]["id"] == "q41234"
 
 
 def test_a_task_gives_the_bot_the_question_and_the_grader_the_outcome():
@@ -198,6 +236,35 @@ def test_baseline_from_a_finished_run(tmp_path):
     assert json.loads(out.read_text()) == {
         "sooth-resolved::python:evals.forecast:forecast_one":
             {"pass_rate": 1.0, "mean_judge": None, "brier": 0.1812}}
+
+
+def test_the_forecasts_csv_has_one_row_per_question(tmp_path):
+    scored = {
+        "prompt": json.dumps({"post_id": 41234, "url": "https://www.metaculus.com/questions/41234/",
+                              "as_of": "2026-07-08"}),
+        "output": json.dumps({"probability": 0.58, "forecasts": [0.78, 0.58, 0.4]}),
+        "grades": [{"grader": "probability", "passed": True, "detail": "...", "metrics": {
+            "p": 0.58, "outcome": 1, "brier": 0.1764, "log": -0.5447,
+            "ref_p": 0.31, "ref_brier": 0.4761, "ref_log": -1.1712}}],
+        "error": None,
+    }
+    crashed = {"prompt": json.dumps({"post_id": 41235, "as_of": "2026-07-09"}), "output": "",
+               "grades": [], "error": "every model is out of daily requests"}
+    run = tmp_path / "run-1.json"
+    run.write_text(json.dumps({"summary": [], "results": [scored, crashed]}))
+    csv_path = tmp_path / "forecasts.csv"
+    assert resolved.baseline(str(run), tmp_path / "b.json", csv_path) == 0
+
+    import csv
+    rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
+    assert rows[0]["post_id"] == "41234"
+    assert rows[0]["outcome"] == "yes"
+    assert rows[0]["sooth"] == "0.58"
+    assert rows[0]["community"] == "0.31"
+    assert rows[0]["forecasts"] == "0.78 0.58 0.4"
+    assert rows[0]["brier"] == "0.1764"
+    assert rows[1]["error"] == "every model is out of daily requests"
+    assert rows[1]["brier"] == ""
 
 
 def test_as_of_day_is_seven_days_on():
