@@ -30,12 +30,12 @@ dev = [
 ]
 # The backtest on resolved questions (evals/): gatecheck runs it and scores the forecasts.
 evals = [
-    "gatecheck @ git+https://github.com/satchmakua/gatecheck@9868181381e23b8ce21b2a81541337f271ea773b",
+    "gatecheck>=0.4.0,<0.5",
 ]
 
 [tool.uv]
 exclude-newer = "7 days"
-exclude-newer-package = { forecasting-tools = false }
+exclude-newer-package = { forecasting-tools = false, gatecheck = false }
 
 [tool.ruff]
 # The template's own files stay as upstream ships them, so template merges stay clean.

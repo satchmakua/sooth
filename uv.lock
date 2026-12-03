@@ -12,6 +12,7 @@ exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
 forecasting-tools = false
+gatecheck = false
 
 [[package]]
 name = "aiofiles"
@@ -748,12 +749,16 @@ wheels = [
 
 [[package]]
 name = "gatecheck"
-version = "0.3.0"
-source = { git = "https://github.com/satchmakua/gatecheck?rev=9868181381e23b8ce21b2a81541337f271ea773b#9868181381e23b8ce21b2a81541337f271ea773b" }
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "pyyaml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c8/df/e38efc8553cad26aaa0875b16715d837cb641f85e148c7f2824717a956cc/gatecheck-0.4.0.tar.gz", hash = "sha256:7003201b9664c359631c94fb2275ac30a53e654906e25992a929b1442d9d0e40", size = 92621, upload-time = "2026-12-02T10:50:29.306Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/61/b0/3aaea48daff2b524abcaf7b27df886972ac2e985cd74ced5c673ec5842d2/gatecheck-0.4.0-py3-none-any.whl", hash = "sha256:25f960b072ad424b12927cd473e89f0678679d2ae743503c44279ba6ef8794a8", size = 68817, upload-time = "2026-12-02T10:50:27.958Z" },
 ]
 
 [[package]]
@@ -2427,7 +2432,7 @@ dev = [
     { name = "ruff", specifier = ">=0.17,<0.18" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },
 ]
-evals = [{ name = "gatecheck", git = "https://github.com/satchmakua/gatecheck?rev=9868181381e23b8ce21b2a81541337f271ea773b" }]
+evals = [{ name = "gatecheck", specifier = ">=0.4.0,<0.5" }]
 integrations = [
     { name = "lightningrod-ai", specifier = ">=0.1.14,<0.2" },
     { name = "metaculus-bot-review", specifier = ">=0.1.1,<0.2" },

@@ -107,23 +107,26 @@ skipped, so the extra runs are cheap.
 
 ## Backtest
 
-Tournament questions take months to resolve, so the bot is also scored on Metaculus
-questions that already have. It forecasts each one as of a week after the question opened,
-reading only headlines published before that day, and never posts.
+Tournament questions take months to resolve, so the bot is also scored on questions that
+already have: Metaculus's Bot Benchmarking list, used under a non-commercial data agreement
+with Metaculus. It forecasts each one as of the day the question closed, reading only
+headlines published before that day, and never posts.
 [gatecheck](https://github.com/satchmakua/gatecheck) scores each forecast against the
-outcome with the Brier score (0 is perfect, 0.25 is always saying 50%), beside the
-community's forecast from the same day.
+outcome with the Brier score (0 is perfect, 0.25 is always saying 50%) and the log score,
+beside the community's last forecast before the close.
 
 ```bash
-gh workflow run backtest.yaml            # 60 questions, about an hour, a dollar or two
+gh workflow run backtest.yaml -f count=60       # about an hour, a dollar or two
+evals/unseal.sh RUN_ID path/to/backtest-key.pem # download a run's results and open them
 ```
 
 The run uses paid copies of the bot's OpenRouter models, so it leaves the free daily
-allowance to the live bot. Its report, the forecasts and the scores come back as the run's
-`backtest` artifact. The picked questions are in `evals/questions.json` and the scores to beat
-in `evals/baseline.json`. A model may already know some outcomes from training, so this
-score flatters the bot a little; it's for comparing versions of the bot. The reasoning is in
-[ADR 0003](docs/adr/0003-backtest-through-gatecheck.md).
+allowance to the live bot, and only providers that don't train on prompts. The questions and
+outcomes are Metaculus's and aren't shared, so the run logs only counts, and its results
+come back encrypted as the `backtest` artifact. A model may already know some outcomes from
+training, so this score flatters the bot a little; it's for comparing versions of the bot.
+The reasoning is in [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md) and
+[ADR 0004](docs/adr/0004-backtest-on-the-bot-benchmarking-list.md).
 
 ## Project docs
 

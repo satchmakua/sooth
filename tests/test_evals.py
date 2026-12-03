@@ -4,7 +4,7 @@ forecasts without posting, and how resolved questions are picked. No network, no
 import asyncio
 import json
 import types
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 import pytest
 import yaml
@@ -116,51 +116,51 @@ def test_forecast_one_forecasts_as_of_the_day_and_never_posts(monkeypatch):
 # --- picking resolved questions ---
 
 
-def fake_question(opened="2026-07-01T12:00:00", resolved_at="2026-09-01T00:00:00", outcome="yes",
-                  closed=None, forecasters=50, cp=0.31, cp_error=None):
-    seen = []
-
-    def get_cp_at_time(when):
-        seen.append(when)
-        if cp_error:
-            raise cp_error
-        return cp
-
-    q = types.SimpleNamespace(
+def fake_question(closed="2026-08-20T12:00:00", resolved_at="2026-09-01T00:00:00", outcome="yes",
+                  actual_close=None, forecasters=50, cp=0.31):
+    when = lambda text: datetime.fromisoformat(text).replace(tzinfo=UTC)  # noqa: E731
+    inner = {"actual_close_time": actual_close + "Z"} if actual_close else {}
+    return types.SimpleNamespace(
         id_of_post=41234, id_of_question=40999, page_url="https://www.metaculus.com/questions/41234/",
         question_text="Will the bill pass?", background_info="b", resolution_criteria="r",
         fine_print="f", resolution_string=outcome, num_forecasters=forecasters,
-        open_time=datetime.fromisoformat(opened).replace(tzinfo=UTC),
-        actual_resolution_time=datetime.fromisoformat(resolved_at).replace(tzinfo=UTC),
-        close_time=datetime.fromisoformat(closed).replace(tzinfo=UTC) if closed else None,
-        get_cp_at_time=get_cp_at_time,
+        close_time=when(closed) if closed else None,
+        actual_resolution_time=when(resolved_at) if resolved_at else None,
+        community_prediction_at_access_time=cp,
+        api_json={"question": inner},
     )
-    q.cp_times = seen
-    return q
 
 
 AFTER = date(2026, 7, 1)
 
 
-def test_a_question_is_forecast_a_week_after_it_opened_against_that_days_community():
-    q = fake_question()
-    pick = resolved.choose(q, AFTER)
-    assert pick["as_of"] == "2026-07-08"
-    assert set(q.cp_times) == {datetime(2026, 7, 8, tzinfo=UTC)}  # the start of the as-of day
+def test_a_question_is_forecast_as_of_the_day_it_closed_against_the_latest_community():
+    pick = resolved.choose(fake_question(), AFTER)
+    assert pick["as_of"] == "2026-08-20"
+    assert pick["closed"] == "2026-08-20T12:00:00+00:00"
     assert pick["outcome"] == "yes"
     assert pick["community"] == 0.31
     assert pick["post_id"] == 41234
+
+
+def test_the_actual_close_time_wins_over_the_scheduled_one():
+    q = fake_question(closed="2026-12-31T00:00:00", actual_close="2026-08-03T09:00:00")
+    assert resolved.closed_at(q) == datetime(2026, 8, 3, 9, tzinfo=UTC)
+    assert resolved.choose(q, AFTER)["as_of"] == "2026-08-03"
+
+
+def test_a_question_that_resolved_early_closed_when_it_resolved():
+    q = fake_question(closed="2026-12-31T00:00:00", resolved_at="2026-09-01T06:00:00")
+    assert resolved.closed_at(q) == datetime(2026, 9, 1, 6, tzinfo=UTC)
+    assert resolved.choose(q, AFTER)["as_of"] == "2026-09-01"
 
 
 @pytest.mark.parametrize("kwargs", [
     {"outcome": "annulled"},
     {"outcome": "ambiguous"},
     {"resolved_at": "2026-06-30T00:00:00"},           # resolved before the start date
-    {"resolved_at": "2026-07-09T12:00:00"},           # under two days after the as-of day
-    {"closed": "2026-07-05T00:00:00"},                # closed before the as-of day
     {"forecasters": 5},
     {"cp": None},
-    {"cp_error": KeyError("history")},
 ])
 def test_questions_that_cant_be_backtested_fairly_are_skipped(kwargs):
     assert resolved.choose(fake_question(**kwargs), AFTER) is None
@@ -168,10 +168,10 @@ def test_questions_that_cant_be_backtested_fairly_are_skipped(kwargs):
 
 @pytest.mark.parametrize("kwargs, reason", [
     ({"outcome": None}, resolved.MISSING_FIELDS),
+    ({"closed": None}, resolved.MISSING_FIELDS),
+    ({"resolved_at": None}, resolved.MISSING_FIELDS),
     ({"outcome": "annulled"}, resolved.NOT_YES_OR_NO),
     ({"resolved_at": "2026-06-30T00:00:00"}, resolved.TOO_EARLY),
-    ({"resolved_at": "2026-07-09T12:00:00"}, resolved.TOO_SOON),
-    ({"closed": "2026-07-05T00:00:00"}, resolved.CLOSED),
     ({"forecasters": 5}, resolved.FEW_FORECASTERS),
     ({"cp": None}, resolved.NO_COMMUNITY),
     ({}, None),
@@ -180,9 +180,9 @@ def test_why_a_question_is_skipped(kwargs, reason):
     assert resolved.why_not(fake_question(**kwargs), AFTER) == reason
 
 
-def test_pick_fetches_a_questions_page_when_the_list_leaves_fields_out(monkeypatch, tmp_path):
-    from_list = fake_question(outcome=None, cp_error=KeyError("history"))
-    page = fake_question()
+def test_pick_fetches_a_questions_page_when_the_list_leaves_fields_out(monkeypatch, tmp_path, caplog):
+    from_list = fake_question(outcome=None, cp=None)
+    page = fake_question(outcome="no", cp=0.0731)
 
     class Client:
         fetched = []
@@ -197,11 +197,33 @@ def test_pick_fetches_a_questions_page_when_the_list_leaves_fields_out(monkeypat
     monkeypatch.setattr(resolved, "_client", Client)
     monkeypatch.setattr(resolved, "_candidates", candidates)
     out, suite = tmp_path / "questions.json", tmp_path / "suite.yaml"
-    assert resolved.pick(1, AFTER, 10, out, suite) == 0
+    with caplog.at_level("INFO", logger="evals.resolved"):
+        assert resolved.pick(1, AFTER, 10, out, suite) == 0
     assert Client.fetched == [41234]
-    picks = json.loads(out.read_text(encoding="utf-8"))["picks"]
-    assert [p["post_id"] for p in picks] == [41234]
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["project"] == resolved.BENCHMARK_PROJECT
+    assert [p["post_id"] for p in saved["picks"]] == [41234]
     assert yaml.safe_load(suite.read_text(encoding="utf-8"))["tasks"][0]["id"] == "q41234"
+    # The log is public: it names no outcome, community forecast or question text.
+    assert "Will the bill pass?" not in caplog.text
+    assert "0.0731" not in caplog.text
+    assert "'no'" not in caplog.text and "=no" not in caplog.text
+
+
+def test_the_pick_stops_and_says_why_when_no_page_has_an_outcome(monkeypatch, tmp_path, caplog):
+    class Client:
+        def get_question_by_post_id(self, post_id):
+            return fake_question(outcome=None, cp=None)
+
+    async def candidates(client, after, pool):
+        return [fake_question(outcome=None, cp=None) for _ in range(8)]
+
+    monkeypatch.setattr(resolved, "_client", Client)
+    monkeypatch.setattr(resolved, "_candidates", candidates)
+    with caplog.at_level("INFO", logger="evals.resolved"):
+        assert resolved.pick(5, AFTER, 10, tmp_path / "q.json", None) == 1
+    assert "Bot Benchmarking access" in caplog.text
+    assert "fetching 5 question pages" in caplog.text
 
 
 def test_a_task_gives_the_bot_the_question_and_the_grader_the_outcome():
@@ -209,7 +231,7 @@ def test_a_task_gives_the_bot_the_question_and_the_grader_the_outcome():
     task = resolved.task_for(resolved.choose(q, AFTER), q)
     assert task["id"] == "q41234"
     assert task["input"]["question"] == "Will the bill pass?"
-    assert task["input"]["as_of"] == "2026-07-08"
+    assert task["input"]["as_of"] == "2026-08-20"
     assert "outcome" not in json.dumps(task["input"])
     assert task["graders"] == [{"type": "probability", "outcome": "no", "reference": 0.31}]
 
@@ -221,7 +243,7 @@ def test_the_suite_names_the_target_and_reads_back(tmp_path):
     suite = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert suite["name"] == "sooth-resolved"
     assert suite["models"] == ["python:evals.forecast:forecast_one"]
-    assert suite["tasks"][0]["input"]["as_of"] == "2026-07-08"
+    assert suite["tasks"][0]["input"]["as_of"] == "2026-08-20"
 
 
 def test_baseline_from_a_finished_run(tmp_path):
@@ -265,6 +287,10 @@ def test_the_forecasts_csv_has_one_row_per_question(tmp_path):
     assert rows[1]["brier"] == ""
 
 
-def test_as_of_day_is_seven_days_on():
-    assert resolved.as_of_day(datetime(2026, 7, 30, 23, 0, tzinfo=UTC)) == date(2026, 8, 6)
-    assert resolved.LEAD == timedelta(days=7)
+def test_backtest_calls_go_only_to_providers_that_dont_train(monkeypatch):
+    monkeypatch.delenv("SOOTH_NO_DATA_COLLECTION", raising=False)
+    assert main.openrouter_routing("openrouter/google/gemma-4-31b-it") is None
+    monkeypatch.setenv("SOOTH_NO_DATA_COLLECTION", "1")
+    assert main.openrouter_routing("openrouter/google/gemma-4-31b-it") == {
+        "provider": {"data_collection": "deny"}}
+    assert main.openrouter_routing("gemini/gemini-3.8-flash") is None

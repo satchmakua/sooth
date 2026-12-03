@@ -51,6 +51,26 @@ def test_rotates_through_models(monkeypatch):
     assert calls == ["gemini/a", "gemini/b", "gemini/c", "gemini/a"]
 
 
+def test_each_call_carries_its_own_models_routing(monkeypatch):
+    monkeypatch.setenv("SOOTH_NO_DATA_COLLECTION", "1")
+    seen = []
+
+    async def fake(self, prompt):
+        seen.append((self.litellm_kwargs["model"], self.litellm_kwargs.get("extra_body")))
+        return "ok"
+
+    monkeypatch.setattr(main.GeneralLlm, "_call_litellm", fake)
+    llm = main.PacedLlm(["openrouter/x/paid", "gemini/a"])
+
+    async def run():
+        await llm._call_litellm("q")
+        await llm._call_litellm("q")
+
+    asyncio.run(run())
+    assert seen == [("openrouter/x/paid", {"provider": {"data_collection": "deny"}}),
+                    ("gemini/a", None)]
+
+
 def test_spaces_calls_within_a_pacing_group(monkeypatch):
     monkeypatch.setenv("SOOTH_OPENROUTER_GAP", "0.2")
     calls = fake_backend(monkeypatch, lambda m: "ok")
