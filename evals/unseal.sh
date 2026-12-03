@@ -16,7 +16,7 @@ out="${3:-build/backtest-$run_id}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-gh run download "$run_id" -n backtest -D "$work"
+gh run download "$run_id" -R "${SOOTH_REPO:-satchmakua/sooth}" -n backtest -D "$work"
 openssl pkeyutl -decrypt -inkey "$key" \
   -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
   -in "$work/pass.enc" -out "$work/pass.txt"
