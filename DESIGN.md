@@ -100,8 +100,9 @@ questions that already have: the same bot, forecasting each one as if it were an
 backtest.yaml on GitHub Actions, started by hand
         |
         v
-evals/resolved.py  ->  resolved yes/no questions, each with an as-of day a week after it
-        |              opened and the community's forecast on that day
+evals/resolved.py  ->  resolved yes/no questions from Metaculus's Bot Benchmarking list,
+        |              each with an as-of day (the day it closed) and the community's
+        |              last forecast
         v
 gatecheck run  ->  python:evals.forecast:forecast_one, once per question
         |              main.py's bot with AS_OF set and publishing off:
@@ -109,11 +110,15 @@ gatecheck run  ->  python:evals.forecast:forecast_one, once per question
         v
 gatecheck's probability grader: Brier and log score per question, means with intervals,
 the community's scores beside them, saved as the baseline later changes must beat
+        |
+        v
+the run's files, encrypted before they're kept: the data is Metaculus's and isn't shared
 ```
 
 `AS_OF` is a context variable in `main.py`. Unset, which is always the case for the live
 bot, the research and prompts use the real date exactly as before. The reasoning behind the
-backtest's choices is in [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md).
+backtest's choices is in [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md) and
+[ADR 0004](docs/adr/0004-backtest-on-the-bot-benchmarking-list.md).
 
 ## 5. Stack and key decisions
 
@@ -125,7 +130,7 @@ backtest's choices is in [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md)
 | Parser models | OpenRouter free: Gemma 4 26B, Nemotron 3.5 Lightning; then Gemini 3.5 and 3.1 Flash Lite | Fast, and they keep the bigger models' allowance for forecasting |
 | Research | Google News RSS headlines | Free and keyless. Gemini's built-in search isn't in the free tier |
 | Scheduling | cron-job.org calls GitHub's workflow-dispatch API every 15 minutes; GitHub Actions cron as a backup | GitHub's cron alone ran once in eleven hours here, and questions close a few hours after opening. Both are free, and nothing runs at home. See [ADR 0002](docs/adr/0002-start-runs-from-an-outside-scheduler.md) |
-| Backtest | [gatecheck](https://github.com/satchmakua/gatecheck)'s `probability` grader on resolved questions, run on paid copies of the OpenRouter models | One harness scores it, gates later changes against a baseline, and puts the community beside it. Paid copies keep the backtest off the free allowance the live bot needs, for a dollar or two a run. See [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md) |
+| Backtest | [gatecheck](https://github.com/satchmakua/gatecheck)'s `probability` grader on Metaculus's Bot Benchmarking questions, run on paid copies of the OpenRouter models through providers that don't train on prompts | One harness scores it, gates later changes against a baseline, and puts the community beside it. Paid copies keep the backtest off the free allowance the live bot needs, for a dollar or two a run. See [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md) and [ADR 0004](docs/adr/0004-backtest-on-the-bot-benchmarking-list.md) |
 | Packaging | uv with a lockfile | Matches the template; CI installs exactly the locked versions |
 
 Other decisions:
@@ -145,10 +150,12 @@ Other decisions:
 - **Outputs:** one forecast plus one comment per question, posted to Metaculus.
 - **Configuration:** environment variables only (see the README's Settings table). The live
   bot keeps no database and no files on disk.
-- **Backtest files:** `evals/questions.json` holds the picked questions' ids, as-of days,
-  outcomes and community forecasts, but not their text, which is fetched from Metaculus for
-  each run. `evals/baseline.json` holds the scores to beat, in gatecheck's baseline format.
-- **External services:** Metaculus API, OpenRouter, Gemini API, Google News RSS, optionally
+- **Backtest files:** a run writes the picked questions, the suite, gatecheck's report, the
+  baseline and every forecast under `build/`, then keeps them only encrypted to
+  `evals/backtest-key.pub.pem`. None of it is committed: the questions, outcomes and
+  community forecasts are Metaculus's data under a non-commercial agreement.
+- **External services:** Metaculus API (the bot account, plus Bot Benchmarking access for the
+  backtest), OpenRouter, Gemini API, Google News RSS, optionally
   AskNews, and cron-job.org to start the runs.
 
 ## 7. Open questions and risks
@@ -160,8 +167,9 @@ Other decisions:
   the bot against the human community on resolved questions; the tournament leaderboard
   measures it against the other bots.
 - **The backtest flatters the bot.** A model may already know how a question resolved from
-  its training data, and a question's text is today's, which may include clarifications
-  added after the as-of day. The honest number is the record on live tournament questions as
+  its training data, a question's text is today's, which may include clarifications added
+  after the as-of day, and forecasting at the close means more of the outcome may already
+  be in the news. The honest number is the record on live tournament questions as
   they resolve. The backtest is for comparing changes to the bot with each other.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
 - **The scheduler is one more service.** If cron-job.org stops calling, or the token it uses

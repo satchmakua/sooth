@@ -125,6 +125,24 @@ def pace_for(model: str) -> tuple[str, float]:
     return model, 0.5
 
 
+def openrouter_routing(model: str) -> dict[str, Any] | None:
+    """The OpenRouter routing a call to the model needs, or None for the default routing.
+
+    With SOOTH_NO_DATA_COLLECTION=1, every OpenRouter call goes only to providers that
+    neither store prompts nor train on them. The backtest sets it: the benchmark questions
+    may only go to model providers that don't train on them.
+
+    Args:
+        model: The model id.
+
+    Returns:
+        The `extra_body` for the call, or None.
+    """
+    if os.getenv("SOOTH_NO_DATA_COLLECTION") == "1" and model.startswith("openrouter/"):
+        return {"provider": {"data_collection": "deny"}}
+    return None
+
+
 def build_llms() -> dict[str, Any]:
     """The bot's models: paced forecasters, paced parsers, and free headline research.
 
@@ -182,6 +200,11 @@ class PacedLlm(GeneralLlm):
                     await asyncio.sleep(wait)
                 PacedLlm._last_call[group] = time.monotonic()
             self.litellm_kwargs["model"] = model
+            routing = openrouter_routing(model)
+            if routing is None:
+                self.litellm_kwargs.pop("extra_body", None)
+            else:
+                self.litellm_kwargs["extra_body"] = routing
             try:
                 return await super()._call_litellm(prompt)
             except Exception as exc:

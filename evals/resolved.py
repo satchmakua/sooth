@@ -1,24 +1,24 @@
 """Pick resolved Metaculus questions for Sooth's backtest, and write them as a gatecheck suite.
 
-    python -m evals.resolved pick  --count 60 --out evals/questions.json --suite build/sooth-resolved.yaml
-    python -m evals.resolved suite --questions evals/questions.json --out build/sooth-resolved.yaml
-    python -m evals.resolved baseline --run build/results/run-*.json --out evals/baseline.json \
-        --forecasts evals/forecasts.csv
+    python -m evals.resolved pick  --count 60 --out build/questions.json --suite build/sooth-resolved.yaml
+    python -m evals.resolved suite --questions build/questions.json --out build/sooth-resolved.yaml
+    python -m evals.resolved baseline --run build/results/run-*.json --out build/baseline.json \
+        --forecasts build/forecasts.csv
 
-`pick` chooses yes/no questions that resolved after a start date, most recently resolved
-first. Each gets an as-of day a week after it opened: Sooth forecasts it as of that day,
-and its news research only sees headlines published before it. A question qualifies when
-it was still open on its as-of day, resolved at least two days later, had 20 or more
-forecasters, and has the community's forecast for that day, which the suite carries as the
-reference to beat. The picks file keeps each question's outcome and community forecast,
-but not its text, which stays on Metaculus: `suite` fetches the text again for each run.
+`pick` chooses yes/no questions from Metaculus's Bot Benchmarking question list (project
+32979) that resolved after a start date, most recently resolved first. Each is forecast as
+of the day it closed: Sooth's news research only sees headlines published before that day,
+and the reference to beat is the community's latest forecast, made before it closed. A
+question qualifies when it resolved yes or no and had 20 or more forecasters.
 
 `baseline` saves a finished run's scores in the form `gatecheck gate` compares against, and
 optionally every question's forecasts and scores as a CSV.
 
-`pick` and `suite` need METACULUS_DATA_TOKEN, a personal Metaculus account's API token. A
-bot account's token can't see outcomes of questions the bot didn't forecast, or the
-community's forecasts. The token is only used to read questions.
+`pick` and `suite` read questions with METACULUS_TOKEN, the bot account's token, which needs
+Metaculus's Bot Benchmarking access to see the list's outcomes, text and community
+forecasts. That data is Metaculus's and may not be shared, so everything these commands
+write goes under `build/`, outside the repo, and their logs name no outcome, forecast or
+question text.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import json
 import logging
 import sys
 from collections import Counter
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -41,73 +41,87 @@ if TYPE_CHECKING:
 
 SUITE = "sooth-resolved"
 TARGET = "python:evals.forecast:forecast_one"
-LEAD = timedelta(days=7)       # the as-of day comes a week after the question opened
-MARGIN = timedelta(days=2)     # and the outcome must still be at least two days away then
+BENCHMARK_PROJECT = 32979  # Metaculus's Bot Benchmarking question list
 MIN_FORECASTERS = 20
 
 logger = logging.getLogger("evals.resolved")
-
-
-def as_of_day(opened: datetime) -> date:
-    """The day a question is forecast as of: a week after it opened.
-
-    Args:
-        opened: When it opened.
-
-    Returns:
-        The day.
-    """
-    return (opened + LEAD).date()
 
 
 def _midnight(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
 
+def _parse(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def closed_at(question: BinaryQuestion) -> datetime | None:
+    """When a question stopped taking forecasts.
+
+    That's its actual close time when the API gives one, otherwise its scheduled close
+    time, and never later than its resolution.
+
+    Args:
+        question: The question.
+
+    Returns:
+        The time, or None when the API gives neither close time.
+    """
+    inner = (question.api_json or {}).get("question") or {}
+    closed = _parse(inner.get("actual_close_time")) or question.close_time
+    resolved = question.actual_resolution_time
+    if closed is not None and resolved is not None:
+        closed = min(closed, resolved)
+    return closed
+
+
+def as_of_day(closed: datetime) -> date:
+    """The day a question is forecast as of: the day it closed.
+
+    Args:
+        closed: When it closed.
+
+    Returns:
+        The day.
+    """
+    return closed.date()
+
+
 # Reasons a question can't be backtested. The first two can come from a list view that
 # leaves fields out, so the question's own page is fetched before it's ruled out for them.
-MISSING_FIELDS = "the outcome, open time or resolution time is missing"
-NO_COMMUNITY = "no community forecast on the as-of day"
+MISSING_FIELDS = "the outcome, close time or resolution time is missing"
+NO_COMMUNITY = "no community forecast"
 NOT_YES_OR_NO = "resolved as neither yes nor no"
 TOO_EARLY = "resolved before the start date"
-TOO_SOON = "resolved within two days of the as-of day"
-CLOSED = "closed to forecasts before the as-of day"
 FEW_FORECASTERS = "fewer than 20 forecasters"
 
 
 def why_not(question: BinaryQuestion, after: date) -> str | None:
     """Why a resolved question can't be backtested fairly, or None when it can.
 
-    `question` is a forecasting-tools BinaryQuestion whose API JSON holds the community
-    forecast's history.
-
     Args:
-        question: The question.
+        question: The question, a forecasting-tools BinaryQuestion read from the API.
         after: The start date; the question must resolve after it.
 
     Returns:
         The reason, or None.
     """
-    outcome = question.resolution_string
-    opened, resolved = question.open_time, question.actual_resolution_time
-    if outcome is None or opened is None or resolved is None:
+    outcome, resolved = question.resolution_string, question.actual_resolution_time
+    if outcome is None or resolved is None or closed_at(question) is None:
         return MISSING_FIELDS
     if outcome not in ("yes", "no"):
         return NOT_YES_OR_NO  # annulled or ambiguous
     if resolved.date() <= after:
         return TOO_EARLY
-    start = _midnight(as_of_day(opened))
-    if start + MARGIN > resolved:
-        return TOO_SOON
-    if question.close_time is not None and start >= question.close_time:
-        return CLOSED
     if (question.num_forecasters or 0) < MIN_FORECASTERS:
         return FEW_FORECASTERS
-    try:
-        community = question.get_cp_at_time(start)
-    except (KeyError, TypeError, ValueError, AttributeError):
-        community = None
-    if community is None:
+    if question.community_prediction_at_access_time is None:
         return NO_COMMUNITY
     return None
 
@@ -124,18 +138,17 @@ def choose(question: BinaryQuestion, after: date) -> dict[str, Any] | None:
     """
     if why_not(question, after) is not None:
         return None
-    # why_not() has checked that both times and the community forecast are there.
-    opened, resolved = (
-        cast(datetime, question.open_time), cast(datetime, question.actual_resolution_time))
-    day = as_of_day(opened)
-    community = cast(float, question.get_cp_at_time(_midnight(day)))
+    # why_not() has checked that the times and the community forecast are there.
+    closed = cast(datetime, closed_at(question))
+    resolved = cast(datetime, question.actual_resolution_time)
+    community = cast(float, question.community_prediction_at_access_time)
     return {
         "post_id": question.id_of_post,
         "question_id": question.id_of_question,
         "url": question.page_url or f"https://www.metaculus.com/questions/{question.id_of_post}/",
         "title": question.question_text,
-        "opened": opened.isoformat(),
-        "as_of": day.isoformat(),
+        "closed": closed.isoformat(),
+        "as_of": as_of_day(closed).isoformat(),
         "resolved": resolved.isoformat(),
         "outcome": question.resolution_string,
         "community": round(float(community), 4),
@@ -147,7 +160,7 @@ def task_for(pick: dict[str, Any], question: BinaryQuestion) -> dict[str, Any]:
 
     Args:
         pick: The pick.
-        question: The question, fetched again for its text.
+        question: The question, with its text.
 
     Returns:
         The task.
@@ -178,8 +191,9 @@ def write_suite(tasks: list[dict[str, Any]], path: Path) -> None:
     """
     suite = {
         "name": SUITE,
-        "description": ("Resolved Metaculus questions, each forecast as of a week after it "
-                        "opened, scored against the outcome beside the community's forecast."),
+        "description": ("Resolved questions from Metaculus's Bot Benchmarking list, each "
+                        "forecast as of the day it closed, scored against the outcome beside "
+                        "the community's latest forecast."),
         "models": [TARGET],
         "tasks": tasks,
     }
@@ -189,51 +203,36 @@ def write_suite(tasks: list[dict[str, Any]], path: Path) -> None:
 
 
 def _client() -> MetaculusClient:
-    """A Metaculus client for reading resolved questions.
-
-    A bot account's token only sees the outcome and text of questions that bot forecast,
-    and not the community's forecasts, so picking needs a personal account's token in
-    METACULUS_DATA_TOKEN. It's only ever used to read. Without it, METACULUS_TOKEN is used.
+    """A Metaculus client for reading questions, with the bot account's METACULUS_TOKEN.
 
     Returns:
         The client.
     """
-    import os
-
     from forecasting_tools import MetaculusClient
 
-    return MetaculusClient(token=os.getenv("METACULUS_DATA_TOKEN") or None)
+    return MetaculusClient()
 
 
 def _describe(q: BinaryQuestion) -> str:
-    return (f"post {q.id_of_post}: resolution={q.resolution_string!r} opened={q.open_time} "
-            f"resolved={q.actual_resolution_time} closes={q.close_time} "
-            f"forecasters={q.num_forecasters}")
-
-
-def _raw_fields(q: BinaryQuestion) -> str:
-    """What the API sent about a question's status and outcome, to see what's missing.
+    """Which fields a question came with, for the log: dates and counts, never values.
 
     Args:
         q: The question.
 
     Returns:
-        The fields, on one line.
+        One line.
     """
-    post = q.api_json or {}
-    inner = post.get("question") or {}
-    wanted = ("resol", "status", "outcome", "result", "reveal")
-
-    def pick(d: dict[str, Any]) -> dict[str, str]:
-        return {k: str(v)[:80] for k, v in d.items() if any(w in k for w in wanted)}
-
-    return (f"post fields {pick(post)}; question fields {pick(inner)}; "
-            f"question keys {sorted(inner)}")
+    return (f"post {q.id_of_post}: closed={closed_at(q)} resolved={q.actual_resolution_time} "
+            f"forecasters={q.num_forecasters} outcome given={q.resolution_string is not None} "
+            f"community given={q.community_prediction_at_access_time is not None} "
+            f"text given={bool(q.resolution_criteria)}")
 
 
 # After this many question pages in a row still lack an outcome, the pick stops: the API is
 # leaving the field out for everything, and fetching the rest would only repeat it.
 GIVE_UP_AFTER = 5
+NO_ACCESS = (f"The account behind METACULUS_TOKEN can't see project {BENCHMARK_PROJECT}'s "
+             "outcomes yet: it needs Metaculus's Bot Benchmarking access.")
 
 
 async def _candidates(client: MetaculusClient, after: date, pool: int) -> list[BinaryQuestion]:
@@ -243,9 +242,8 @@ async def _candidates(client: MetaculusClient, after: date, pool: int) -> list[B
         allowed_statuses=["resolved"],
         allowed_types=["binary"],
         group_question_mode="exclude",
-        num_forecasters_gte=MIN_FORECASTERS,
+        allowed_tournaments=[BENCHMARK_PROJECT],
         scheduled_resolve_time_gt=_midnight(after),
-        is_in_main_feed=True,
     )
     found = await client.get_questions_matching_filter(
         api_filter, num_questions=pool, error_if_question_target_missed=False)
@@ -273,9 +271,12 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
     client = _client()
     candidates = asyncio.run(_candidates(client, after, pool))
     candidates.sort(key=lambda q: cast(datetime, q.actual_resolution_time), reverse=True)
-    logger.info(f"{len(candidates)} resolved binary questions to consider")
+    logger.info(f"{len(candidates)} resolved binary questions in project {BENCHMARK_PROJECT} "
+                f"resolved after {after}")
     if candidates:
         logger.info(f"first in the list: {_describe(candidates[0])}")
+    else:
+        logger.error(f"none to pick from. {NO_ACCESS}")
     picks: list[dict[str, Any]]
     tasks: list[dict[str, Any]]
     skipped: Counter[str]
@@ -290,7 +291,7 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
                 full = cast("BinaryQuestion", client.get_question_by_post_id(
                     cast(int, question.id_of_post)))
             except Exception as exc:  # one bad post shouldn't end the pick
-                logger.warning(f"post {question.id_of_post}: {exc}")
+                logger.warning(f"post {question.id_of_post}: {type(exc).__name__}")
                 skipped["its page couldn't be fetched"] += 1
                 continue
             fetched += 1
@@ -300,9 +301,7 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
             missing_in_a_row = missing_in_a_row + 1 if reason == MISSING_FIELDS else 0
             if missing_in_a_row == GIVE_UP_AFTER:
                 logger.error(f"{GIVE_UP_AFTER} question pages in a row have no outcome; "
-                             "stopping. A bot account's token only sees outcomes of questions "
-                             "the bot forecast: set METACULUS_DATA_TOKEN to a personal "
-                             f"account's token. {_raw_fields(full)}")
+                             f"stopping. {NO_ACCESS}")
                 skipped[cast(str, reason)] += 1  # MISSING_FIELDS
                 break
         if reason:
@@ -315,13 +314,14 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
     for reason, n in skipped.most_common():
         logger.info(f"  skipped {n}: {reason}")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"after": after.isoformat(), "lead_days": LEAD.days,
-                               "picks": picks}, indent=2) + "\n", encoding="utf-8")
+    out.write_text(json.dumps({"project": BENCHMARK_PROJECT, "after": after.isoformat(),
+                               "as_of": "the day each question closed", "picks": picks},
+                              indent=2) + "\n", encoding="utf-8")
     if suite is not None:
         write_suite(tasks, suite)
     if len(picks) < count:
         logger.warning(f"only {len(picks)} of the {count} asked for qualified; "
-                       "a larger --pool or an earlier --after finds more")
+                       "an earlier --after finds more")
     return 0 if picks else 1
 
 
@@ -444,15 +444,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--count", type=int, default=60)
     p.add_argument("--after", default="2026-07-01", help="resolved after this day")
     p.add_argument("--pool", type=int, default=300, help="candidates to look through")
-    p.add_argument("--out", default="evals/questions.json")
+    p.add_argument("--out", default="build/questions.json")
     p.add_argument("--suite", help="also write the gatecheck suite here")
     s = sub.add_parser("suite", help="write the suite for picked questions")
-    s.add_argument("--questions", default="evals/questions.json")
+    s.add_argument("--questions", default="build/questions.json")
     s.add_argument("--out", required=True)
     s.add_argument("--limit", type=int, default=None)
     b = sub.add_parser("baseline", help="save a run's scores as the baseline")
     b.add_argument("--run", required=True, help="the run's JSON report (a glob is fine)")
-    b.add_argument("--out", default="evals/baseline.json")
+    b.add_argument("--out", default="build/baseline.json")
     b.add_argument("--forecasts", help="also save each question's forecast and scores as CSV")
     args = ap.parse_args(argv)
 

@@ -1,6 +1,6 @@
 # 3. Backtest through gatecheck, on paid copies of the models
 
-- **Status:** Accepted
+- **Status:** Partly replaced by [ADR 0004](0004-backtest-on-the-bot-benchmarking-list.md)
 - **Date:** 2026-11-29
 
 ## Context
