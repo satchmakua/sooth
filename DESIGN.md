@@ -171,6 +171,12 @@ Other decisions:
   after the as-of day, and forecasting at the close means more of the outcome may already
   be in the news. The honest number is the record on live tournament questions as
   they resolve. The backtest is for comparing changes to the bot with each other.
+- **The parser drops near-certain questions.** The template's parser declines a forecast
+  whose reasoning treats the question as already decided, even when it ends with a clear
+  probability. In the first backtest that dropped 13 of 60 questions, ones all but decided
+  by their close. The live bot has
+  the same guard, so a tournament question about an event happening that day can go
+  unforecast.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
 - **The scheduler is one more service.** If cron-job.org stops calling, or the token it uses
   is revoked, only GitHub's late cron is left and questions get missed. The job's history

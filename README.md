@@ -14,7 +14,8 @@ money without a running bill.
 
 **Status:** live since Nov 27, 2026 in the Fall 2026 FutureEval bot tournament and the
 two-week MiniBench rounds. It passed a full test run on Metaculus's practice questions
-(10 of 10 forecast, no errors). See [ROADMAP.md](ROADMAP.md) for what's next.
+(10 of 10 forecast, no errors), and its first backtest on Metaculus's Bot Benchmarking
+questions on Dec 4, 2026. See [ROADMAP.md](ROADMAP.md) for what's next.
 
 ---
 
