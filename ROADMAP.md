@@ -25,11 +25,15 @@ The milestone checklist.
 
 ## Phase 1 — Measure and improve accuracy
 
-- [ ] **M2 — Calibration check on resolved questions.** A script that runs the bot (without
+- [x] **M2 — Calibration check on resolved questions.** A script that runs the bot (without
   posting) on questions that have already resolved, and reports Brier and log scores next
   to the Metaculus community forecast.
   **Test:** run the script on 30+ resolved questions → it prints a score table and saves
-  the forecasts it made.
+  the forecasts it made. Passed Dec 4, 2026: 60 questions from Metaculus's Bot
+  Benchmarking list, 47 scored beside the community, forecasts saved. The other 13 were
+  questions all but decided by their close: the template's parser declines a forecast that
+  reads as already resolved, so too few of their forecasts parsed. The scores stay private
+  until Metaculus has reviewed them, as the data agreement requires.
 
 - [ ] **M3 — AskNews research.** Register for the free AskNews allowance and use it when its
   keys are set.
@@ -66,8 +70,10 @@ store-chatbot checker, become the first hosts.
 This is how M2, M4 and M5 get built, plus two steps of their own.
 
 - [ ] **R1 — M2 through gatecheck.** `evals/resolved.py` pulls 60 resolved binary questions
-  (resolved after 2026-07-01) into a gatecheck suite scored with Brier and log score, with
-  the community forecast as a reference. Research for a backtest question only uses sources
+  from Metaculus's Bot Benchmarking list into a gatecheck suite scored with Brier and log
+  score, with the community forecast as a reference. Only 34 of the list's usable questions
+  resolved after Jul 1, 2026, so the run takes the 60 most recent (resolved after
+  Jan 16, 2026). Research for a backtest question only uses sources
   that can exclude later news: Google News with `before:`, or AskNews's historical search.
   Gemini's search can't be limited, so backtests never use it. The models' training data may
   still know an outcome, so R4's live record is the honest number. Backtests run on their
