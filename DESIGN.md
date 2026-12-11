@@ -178,6 +178,10 @@ Other decisions:
   the same guard, so a tournament question about an event happening that day can go
   unforecast.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
+- **AskNews's allowance.** The free plan gives a registered bot 1,000 calls a month and
+  4,000 a season, and each question costs about six (one for the latest news, five for the
+  archive). A busy month can run out, so when an AskNews call fails the bot falls back to
+  headlines for the rest of that run instead of losing the question.
 - **The scheduler is one more service.** If cron-job.org stops calling, or the token it uses
   is revoked, only GitHub's late cron is left and questions get missed. The job's history
   shows each call's status, and a 401 means the token needs replacing. GitHub also marks API
