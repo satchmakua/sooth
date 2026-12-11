@@ -224,3 +224,20 @@ def test_news_research_falls_back_to_the_question(monkeypatch):
     text = asyncio.run(main.news_research(QUESTION, QueryWriter(error=RuntimeError("model down"))))
     assert "Search: Will unemployment reach 4.5%?" in text
     assert "(no results)" in text
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, "news-search"),
+        ({"ASKNEWS_API_KEY": "k"}, "asknews/news-summaries"),
+        ({"ASKNEWS_CLIENT_ID": "i", "ASKNEWS_SECRET": "s"}, "asknews/news-summaries"),
+        ({"ASKNEWS_CLIENT_ID": "i"}, "news-search"),
+    ],
+)
+def test_research_switches_to_asknews_with_either_kind_of_key(monkeypatch, env, expected):
+    for name in ("ASKNEWS_API_KEY", "ASKNEWS_CLIENT_ID", "ASKNEWS_SECRET", "SOOTH_RESEARCHER"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert main.build_llms()["researcher"] == expected
