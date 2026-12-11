@@ -417,6 +417,39 @@ async def news_research(question: MetaculusQuestion, query_llm: GeneralLlm) -> s
     return "\n".join(parts)
 
 
+_asknews_down = False
+"""Set when an AskNews call fails, so the rest of the run goes straight to headlines."""
+
+
+async def asknews_or_headlines(
+    preset: str, prompt: str, question: MetaculusQuestion, query_llm: GeneralLlm
+) -> str:
+    """Research through AskNews, falling back to free headlines when AskNews fails.
+
+    The free AskNews plan allows 1,000 calls a month, and each question costs about six
+    (one for the latest news, five for the archive), so a busy month can run out. A failure
+    then costs the question its AskNews research, not its forecast, and the rest of the run
+    skips AskNews.
+
+    Args:
+        preset: The AskNews preset, such as `asknews/news-summaries`.
+        prompt: The research prompt.
+        question: The question, for the headline fallback.
+        query_llm: The model that writes headline search queries.
+
+    Returns:
+        AskNews's research, or headlines when AskNews isn't available.
+    """
+    global _asknews_down
+    if not _asknews_down:
+        try:
+            return await AskNewsSearcher().call_preconfigured_version(preset, prompt)
+        except Exception as exc:
+            _asknews_down = True
+            logger.warning(f"AskNews failed, using headlines for the rest of the run: {exc}")
+    return await news_research(question, query_llm)
+
+
 class FallTemplateBot2026(ForecastBot):
     """
     This is the template bot for the Fall 2026 FutureEval Bot Tournament.
@@ -526,8 +559,8 @@ class FallTemplateBot2026(ForecastBot):
                 or researcher == "asknews/deep-research/medium-depth"
                 or researcher == "asknews/deep-research/high-depth"
             ):
-                research = await AskNewsSearcher().call_preconfigured_version(
-                    researcher, prompt
+                research = await asknews_or_headlines(
+                    researcher, prompt, question, self.get_llm("summarizer", "llm")
                 )
             elif researcher.startswith("smart-searcher"):
                 model_name = researcher.removeprefix("smart-searcher/")

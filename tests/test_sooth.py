@@ -241,3 +241,34 @@ def test_research_switches_to_asknews_with_either_kind_of_key(monkeypatch, env, 
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     assert main.build_llms()["researcher"] == expected
+
+
+def test_asknews_failure_falls_back_to_headlines_for_the_rest_of_the_run(monkeypatch):
+    calls = []
+
+    class QuotaSpent:
+        async def call_preconfigured_version(self, preset, prompt):
+            calls.append(preset)
+            raise RuntimeError("monthly call limit reached")
+
+    async def headlines(question, query_llm):
+        return "headlines"
+
+    monkeypatch.setattr(main, "_asknews_down", False)
+    monkeypatch.setattr(main, "AskNewsSearcher", QuotaSpent)
+    monkeypatch.setattr(main, "news_research", headlines)
+    for _ in range(2):
+        text = asyncio.run(main.asknews_or_headlines("asknews/news-summaries", "p", QUESTION, None))
+        assert text == "headlines"
+    assert calls == ["asknews/news-summaries"]
+
+
+def test_asknews_research_is_used_while_it_works(monkeypatch):
+    class Works:
+        async def call_preconfigured_version(self, preset, prompt):
+            return "asknews summary"
+
+    monkeypatch.setattr(main, "_asknews_down", False)
+    monkeypatch.setattr(main, "AskNewsSearcher", Works)
+    text = asyncio.run(main.asknews_or_headlines("asknews/news-summaries", "p", QUESTION, None))
+    assert text == "asknews summary"
