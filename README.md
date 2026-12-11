@@ -103,7 +103,7 @@ skipped, so the extra runs are cheap.
 | `SOOTH_FORECAST_MODELS` | OpenRouter free models, then Gemini | Comma-separated forecast models, in rotation order |
 | `SOOTH_PARSER_MODELS` | OpenRouter free helpers, then Gemini lite | Models that turn forecasts into Metaculus's formats |
 | `SOOTH_FORECASTS_PER_QUESTION` | `3` | Forecasts combined per question |
-| `SOOTH_RESEARCHER` | AskNews if its keys are set, otherwise headlines | Research source |
+| `SOOTH_RESEARCHER` | AskNews if `ASKNEWS_API_KEY` (or the older `ASKNEWS_CLIENT_ID` and `ASKNEWS_SECRET` pair) is set, otherwise headlines | Research source |
 | `SOOTH_OPENROUTER_GAP`, `SOOTH_FORECAST_GAP`, `SOOTH_PARSER_GAP` | `3.5`, `13`, `7` seconds | Spacing between calls |
 
 ## Backtest

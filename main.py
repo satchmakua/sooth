@@ -143,6 +143,19 @@ def openrouter_routing(model: str) -> dict[str, Any] | None:
     return None
 
 
+def asknews_ready() -> bool:
+    """Whether AskNews credentials are set, in either form AskNews issues.
+
+    New accounts get one API key (`ASKNEWS_API_KEY`); older ones have an OAuth client id and
+    secret (`ASKNEWS_CLIENT_ID` and `ASKNEWS_SECRET`). forecasting-tools accepts both.
+
+    Returns:
+        True when the API key, or both halves of the OAuth pair, are set.
+    """
+    oauth = bool(os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET"))
+    return oauth or bool(os.getenv("ASKNEWS_API_KEY"))
+
+
 def build_llms() -> dict[str, Any]:
     """The bot's models: paced forecasters, paced parsers, and free headline research.
 
@@ -152,8 +165,7 @@ def build_llms() -> dict[str, Any]:
         The models by role: default, summarizer, researcher and parser.
     """
     researcher = os.getenv("SOOTH_RESEARCHER") or (
-        "asknews/news-summaries" if os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET")
-        else "news-search")
+        "asknews/news-summaries" if asknews_ready() else "news-search")
     return {
         "default": PacedLlm(FORECAST_MODELS, timeout=240, allowed_tries=4),
         "summarizer": PacedLlm(PARSER_MODELS, timeout=120, allowed_tries=4),
