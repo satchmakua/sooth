@@ -173,11 +173,13 @@ Other decisions:
   they resolve. The backtest is for comparing changes to the bot with each other.
 - **Headlines that seem to settle a question.** Models take a headline as proof that an
   open question has resolved, when the event may not meet the resolution criteria. The
-  yes/no prompt tells them to check the news against each part of the criteria, and the
-  yes/no parser keeps the final probability however certain the reasoning sounds. The
   template's parser declines such forecasts, which in the first backtest dropped 13 of 60
-  questions, ones all but decided by their close. Multiple-choice, numeric and date
-  questions still use the template's guard: the backtest only covers yes/no questions.
+  questions, ones all but decided by their close. A declined yes/no forecast now gets a
+  second look: the same prompt plus a check of the news against each part of the criteria,
+  read by a parser that keeps the final probability. The check is only in the second look
+  because in every prompt it made the bot doubt outcomes it had right. Multiple-choice,
+  numeric and date questions still use the guard alone: the backtest only covers yes/no
+  questions.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
 - **AskNews's allowance.** The free plan gives a registered bot 1,000 calls a month and
   4,000 a season, and each question costs about six (one for the latest news, five for the
