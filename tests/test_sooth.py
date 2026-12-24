@@ -272,3 +272,81 @@ def test_asknews_research_is_used_while_it_works(monkeypatch):
     monkeypatch.setattr(main, "AskNewsSearcher", Works)
     text = asyncio.run(main.asknews_or_headlines("asknews/news-summaries", "p", QUESTION, None))
     assert text == "asknews summary"
+
+
+# --- a second look at forecasts that call the question settled ---
+
+REFUSAL = ValueError("<<REQUESTED TYPE WAS NOT FOUND IN TEXT>>")
+
+
+def binary_forecast(monkeypatch, *parses):
+    """One yes/no forecast on fakes. Each parse is a probability to read or an error to raise."""
+    prompts, rules, replies = [], [], list(parses)
+
+    class Forecaster:
+        async def invoke(self, prompt):
+            prompts.append(prompt)
+            return "Reasoning. Probability: 97%"
+
+    async def parse(text, kind, additional_instructions, **_):
+        rules.append(additional_instructions)
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return main.BinaryPrediction(prediction_in_decimal=reply)
+
+    monkeypatch.setattr(main, "structure_output", parse)
+    bot = main.FallTemplateBot2026(llms={"default": "m", "summarizer": "m", "researcher": "None",
+                                         "parser": "m"})
+    monkeypatch.setattr(bot, "get_llm", lambda *_: Forecaster())
+    question = main.BinaryQuestion(question_text="Will the bill pass?", page_url="u",
+                                   resolution_criteria="Signed into law by Dec 31.")
+
+    def run():
+        return asyncio.run(bot._run_forecast_on_binary(question, "2026-12-01 | Src | Bill passes"))
+
+    return run, prompts, rules
+
+
+def test_an_ordinary_forecast_takes_one_look_with_the_plain_prompt(monkeypatch):
+    run, prompts, rules = binary_forecast(monkeypatch, 0.4)
+    assert run().prediction_value == 0.4
+    assert len(prompts) == 1
+    assert "this question is still open" not in prompts[0]
+    assert "DO NOT return a parsed output" in rules[0]
+
+
+def test_a_forecast_that_calls_the_question_settled_gets_a_second_look(monkeypatch):
+    run, prompts, rules = binary_forecast(monkeypatch, REFUSAL, 0.8)
+    assert run().prediction_value == 0.8
+    assert len(prompts) == 2
+    assert "(e) If any news seems to settle the question" in prompts[1]
+    assert "check it against every part of the criteria" in prompts[1]
+    assert "Return the final probability it gives" in rules[1]
+    assert "DO NOT return a parsed output" not in rules[1]
+
+
+@pytest.mark.parametrize("reply, declined", [
+    ("<<REQUESTED TYPE WAS NOT FOUND IN TEXT>>", True),
+    ("The answer is not explicitly given in the text.", True),
+    ("<<ANSWER NOT EXPLICITLY GIVEN>>", True),
+    ('{"prediction_in_decimal": ', False),
+])
+def test_only_the_parsers_own_reply_counts_as_declining(reply, declined):
+    error = ValueError(f"No JSON found in the text. Response was: ```{reply}```. "
+                       "Input was: ```Skip fields that are not explicitly given```")
+    assert main.parser_declined(error) is declined
+
+
+def test_other_parsing_errors_get_no_second_look(monkeypatch):
+    run, prompts, _ = binary_forecast(monkeypatch, RuntimeError("model down"), 0.8)
+    with pytest.raises(RuntimeError, match="model down"):
+        run()
+    assert len(prompts) == 1
+
+
+def test_a_second_refusal_is_an_error_not_a_third_look(monkeypatch):
+    run, prompts, _ = binary_forecast(monkeypatch, REFUSAL, REFUSAL)
+    with pytest.raises(ValueError, match="NOT FOUND"):
+        run()
+    assert len(prompts) == 2

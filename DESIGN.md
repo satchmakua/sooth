@@ -171,12 +171,15 @@ Other decisions:
   after the as-of day, and forecasting at the close means more of the outcome may already
   be in the news. The honest number is the record on live tournament questions as
   they resolve. The backtest is for comparing changes to the bot with each other.
-- **The parser drops near-certain questions.** The template's parser declines a forecast
-  whose reasoning treats the question as already decided, even when it ends with a clear
-  probability. In the first backtest that dropped 13 of 60 questions, ones all but decided
-  by their close. The live bot has
-  the same guard, so a tournament question about an event happening that day can go
-  unforecast.
+- **Headlines that seem to settle a question.** Models take a headline as proof that an
+  open question has resolved, when the event may not meet the resolution criteria. The
+  template's parser declines such forecasts, which in the first backtest dropped 13 of 60
+  questions, ones all but decided by their close. A declined yes/no forecast now gets a
+  second look: the same prompt plus a check of the news against each part of the criteria,
+  read by a parser that keeps the final probability. The check is only in the second look
+  because in every prompt it made the bot doubt outcomes it had right. Multiple-choice,
+  numeric and date questions still use the guard alone: the backtest only covers yes/no
+  questions.
 - **Research depth.** Headlines are thin compared with full articles or AskNews summaries.
 - **AskNews's allowance.** The free plan gives a registered bot 1,000 calls a month and
   4,000 a season, and each question costs about six (one for the latest news, five for the

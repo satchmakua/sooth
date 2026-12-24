@@ -117,7 +117,8 @@ outcome with the Brier score (0 is perfect, 0.25 is always saying 50%) and the l
 beside the community's last forecast before the close.
 
 ```bash
-gh workflow run backtest.yaml -f count=60       # about an hour, a dollar or two
+gh workflow run backtest.yaml -f count=60       # about 15 minutes, a dollar or two
+gh workflow run backtest.yaml -f before=2026-12-01   # only questions resolved by then
 evals/unseal.sh RUN_ID path/to/backtest-key.pem # download a run's results and open them
 ```
 

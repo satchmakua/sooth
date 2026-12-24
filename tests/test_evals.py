@@ -180,6 +180,14 @@ def test_why_a_question_is_skipped(kwargs, reason):
     assert resolved.why_not(fake_question(**kwargs), AFTER) == reason
 
 
+@pytest.mark.parametrize("before, reason", [
+    (date(2026, 9, 1), resolved.TOO_LATE),  # it resolved on Sep 1
+    (date(2026, 9, 2), None),
+])
+def test_an_end_date_leaves_out_questions_resolved_since(before, reason):
+    assert resolved.why_not(fake_question(), AFTER, before) == reason
+
+
 def test_pick_fetches_a_questions_page_when_the_list_leaves_fields_out(monkeypatch, tmp_path, caplog):
     from_list = fake_question(outcome=None, cp=None)
     page = fake_question(outcome="no", cp=0.0731)

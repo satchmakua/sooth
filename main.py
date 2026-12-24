@@ -10,6 +10,7 @@ import asyncio
 import contextvars
 import logging
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 from datetime import UTC, date, datetime
@@ -450,6 +451,44 @@ async def asknews_or_headlines(
     return await news_research(question, query_llm)
 
 
+SETTLED_STEP = (
+    "(e) If any news seems to settle the question: which parts of the resolution criteria it "
+    "shows are met, and which it doesn't."
+)
+"""The second look's extra step before the answer."""
+
+HEADLINE_CAUTION = (
+    "You also remember that this question is still open. A headline saying that something has "
+    "happened can be early, mistaken, about a different event, or short of what the resolution "
+    "criteria ask for. So you check it against every part of the criteria (who, what, how much, "
+    "by when, according to which source) and leave real probability for each part it doesn't "
+    "confirm. You never treat the question as already resolved."
+)
+"""Said in the second look, because models took a headline as settling an open question."""
+
+SETTLED_FORECAST_PARSING = (
+    "- The question is still open, so the text is a forecast even where it calls the outcome "
+    "known, settled or nearly certain. Return the final probability it gives. Only if it gives "
+    "no final probability, indicate that the answer is not explicitly given in the text."
+)
+"""Tells the second look's parser to keep near-certain forecasts, which the guard drops."""
+
+_ECHOED_PROMPT = re.compile(r"Input was: ```.*?```", re.DOTALL)
+_DECLINED = re.compile(r"NOT FOUND IN TEXT|not explicitly given", re.IGNORECASE)
+
+
+def parser_declined(exc: Exception) -> bool:
+    """Whether a parsing error means the parser declined the forecast, as the guard asks.
+
+    Args:
+        exc: The error. Its text quotes the parser's reply, then the start of the prompt.
+
+    Returns:
+        True when a reply says that no answer was found or given.
+    """
+    return _DECLINED.search(_ECHOED_PROMPT.sub("", str(exc))) is not None
+
+
 class FallTemplateBot2026(ForecastBot):
     """
     This is the template bot for the Fall 2026 FutureEval Bot Tournament.
@@ -613,7 +652,50 @@ class FallTemplateBot2026(ForecastBot):
     async def _run_forecast_on_binary(
         self, question: BinaryQuestion, research: str
     ) -> ReasonedPrediction[float]:
-        prompt = clean_indents(
+        """Forecast a yes/no question, with a second look when the first calls it settled.
+
+        The template's parser declines a forecast whose reasoning treats the question as
+        already decided. That forecast is then made again, with a prompt that checks the news
+        against each part of the resolution criteria, and its final probability is kept.
+
+        Args:
+            question: The question.
+            research: The research text.
+
+        Returns:
+            The probability and the reasoning behind it.
+
+        Raises:
+            Exception: Whatever else goes wrong in the first look, unchanged.
+        """
+        try:
+            return await self._binary_prompt_to_forecast(
+                question, self._binary_prompt(question, research))
+        except Exception as exc:
+            if not parser_declined(exc):
+                raise
+            logger.info(f"Second look for URL {question.page_url}: the first called it settled")
+        return await self._binary_prompt_to_forecast(
+            question, self._binary_prompt(question, research, second_look=True),
+            keep_settled=True)
+
+    def _binary_prompt(
+        self, question: BinaryQuestion, research: str, second_look: bool = False
+    ) -> str:
+        """The yes/no prompt.
+
+        Args:
+            question: The question.
+            research: The research text.
+            second_look: Whether to add the check of the news against the criteria.
+
+        Returns:
+            The prompt.
+        """
+        indent = "\n            "
+        settled_step = indent + SETTLED_STEP if second_look else ""
+        caution = indent + HEADLINE_CAUTION if second_look else ""
+        return clean_indents(
             f"""
             You are a professional forecaster interviewing for a job.
 
@@ -639,28 +721,38 @@ class FallTemplateBot2026(ForecastBot):
             (a) The time left until the outcome to the question is known.
             (b) The status quo outcome if nothing changed.
             (c) A brief description of a scenario that results in a No outcome.
-            (d) A brief description of a scenario that results in a Yes outcome.
+            (d) A brief description of a scenario that results in a Yes outcome.{settled_step}
 
-            You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
+            You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.{caution}
             {self._get_conditional_disclaimer_if_necessary(question)}
 
             The last thing you write is your final answer as: "Probability: ZZ%", 0-100
             """
         )
 
-        return await self._binary_prompt_to_forecast(question, prompt)
-
     async def _binary_prompt_to_forecast(
         self,
         question: BinaryQuestion,
         prompt: str,
+        keep_settled: bool = False,
     ) -> ReasonedPrediction[float]:
+        """Ask the forecaster, then read its final probability.
+
+        Args:
+            question: The question.
+            prompt: The forecaster's prompt.
+            keep_settled: Whether to keep a forecast that calls the question settled; if not,
+                the parser declines it and this raises.
+
+        Returns:
+            The probability, held between 1% and 99%, and the reasoning.
+        """
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
         parsing_instructions = clean_indents(
             f"""
             The text given to you is trying to give a probability forecast for a binary question.
-            {self._create_resolved_question_parsing_message()}
+            {SETTLED_FORECAST_PARSING if keep_settled else self._create_resolved_question_parsing_message()}
             """
         )
         binary_prediction: BinaryPrediction = await structure_output(

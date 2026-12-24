@@ -22,6 +22,9 @@ on:
       after:
         description: "Only questions resolved after this day (YYYY-MM-DD)"
         default: "2026-07-01"
+      before:
+        description: "Only questions resolved before this day (YYYY-MM-DD; empty: no end)"
+        default: ""
       forecast:
         description: "Forecast them (off: only pick the questions and build the suite)"
         type: boolean
@@ -55,9 +58,11 @@ jobs:
       - name: Install
         run: uv sync --locked --group evals
       - name: Pick the questions
+        env:
+          BEFORE: ${{ inputs.before }}
         run: |
           uv run python -m evals.resolved pick --count "${{ inputs.count }}" \
-            --after "${{ inputs.after }}" \
+            --after "${{ inputs.after }}" ${BEFORE:+--before "$BEFORE"} \
             --out build/questions.json --suite build/sooth-resolved.yaml
       - name: Spend before
         if: inputs.forecast
