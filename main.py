@@ -76,7 +76,7 @@ SEARCH_MODEL = os.getenv("SOOTH_SEARCH_MODEL", "gemini-3.5-flash")
 # free models and keeps Gemini as spare capacity; without one it runs on Gemini alone.
 OPENROUTER_FORECASTERS = [
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-    "openrouter/baidu/ernie-5.5-flash-preview:free",
+    "openrouter/google/gemma-4-31b-it:free",
     "openrouter/nvidia/nemotron-3.5-super-vl:free",
 ]
 OPENROUTER_PARSERS = [
