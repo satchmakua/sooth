@@ -42,8 +42,7 @@ jobs:
       METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       SOOTH_NO_DATA_COLLECTION: "1"
-      # Paid copies of the live bot's forecasters. ERNIE 5.5 Flash has only a free copy, and
-      # free endpoints may train on prompts, so Gemma 4 31B stands in for it.
+      # Paid copies of the live bot's forecasters, because free endpoints may train on prompts.
       SOOTH_FORECAST_MODELS: openrouter/nvidia/nemotron-3-ultra-550b-a55b,openrouter/google/gemma-4-31b-it,openrouter/nvidia/nemotron-3.5-super-vl
       SOOTH_PARSER_MODELS: openrouter/google/gemma-4-26b-a4b-it,openrouter/nvidia/nemotron-3.5-lightning
     steps:

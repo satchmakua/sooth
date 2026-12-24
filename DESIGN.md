@@ -126,7 +126,7 @@ backtest's choices is in [ADR 0003](docs/adr/0003-backtest-through-gatecheck.md)
 |---|---|---|
 | Framework | Metaculus `forecasting-tools` 0.3.x, via the template bot | It handles questions, formats, aggregation and posting; Metaculus keeps it current each season |
 | Model access | LiteLLM model ids (`openrouter/...`, `gemini/...`) | One interface for both free providers |
-| Forecast models | OpenRouter free: Nemotron 3 Ultra 550B, ERNIE 5.5 Flash, Nemotron 3.5 Super; then Gemini 3.8, 3.6, 3.7 Flash | Strongest free options found on Nov 27, 2026; Gemini adds spare capacity |
+| Forecast models | OpenRouter free: Nemotron 3 Ultra 550B, Gemma 4 31B, Nemotron 3.5 Super; then Gemini 3.8, 3.6, 3.7 Flash | Strongest free options found on Nov 27, 2026, with Gemma in place of ERNIE 5.5 Flash since its free copy ended in December; Gemini adds spare capacity |
 | Parser models | OpenRouter free: Gemma 4 26B, Nemotron 3.5 Lightning; then Gemini 3.5 and 3.1 Flash Lite | Fast, and they keep the bigger models' allowance for forecasting |
 | Research | Google News RSS headlines | Free and keyless. Gemini's built-in search isn't in the free tier |
 | Scheduling | cron-job.org calls GitHub's workflow-dispatch API every 15 minutes; GitHub Actions cron as a backup | GitHub's cron alone ran once in eleven hours here, and questions close a few hours after opening. Both are free, and nothing runs at home. See [ADR 0002](docs/adr/0002-start-runs-from-an-outside-scheduler.md) |
@@ -161,7 +161,8 @@ Other decisions:
 ## 7. Open questions and risks
 
 - **Free-model churn.** OpenRouter's free list changes often; a model can vanish. The
-  rotation tolerates a missing model, but the list needs a periodic check.
+  rotation tolerates a missing model: a call whose model is gone, rate-limited or failing
+  moves on to one it hasn't tried. The list still needs a periodic check.
 - **Accuracy against paid bots.** Top bots use frontier models. Whether free models plus
   careful aggregation can beat the median is the main open question. The backtest measures
   the bot against the human community on resolved questions; the tournament leaderboard
