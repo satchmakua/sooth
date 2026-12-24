@@ -272,3 +272,43 @@ def test_asknews_research_is_used_while_it_works(monkeypatch):
     monkeypatch.setattr(main, "AskNewsSearcher", Works)
     text = asyncio.run(main.asknews_or_headlines("asknews/news-summaries", "p", QUESTION, None))
     assert text == "asknews summary"
+
+
+# --- headlines that seem to settle a question ---
+
+
+def binary_forecast(monkeypatch, reasoning):
+    """Run one yes/no forecast on fakes; return the forecast, the prompt and the parser's rules."""
+    seen = {}
+
+    class Forecaster:
+        async def invoke(self, prompt):
+            seen["prompt"] = prompt
+            return reasoning
+
+    async def parse(text, kind, additional_instructions, **_):
+        seen["rules"] = additional_instructions
+        return main.BinaryPrediction(prediction_in_decimal=0.97)
+
+    monkeypatch.setattr(main, "structure_output", parse)
+    bot = main.FallTemplateBot2026(llms={"default": "m", "summarizer": "m", "researcher": "None",
+                                         "parser": "m"})
+    monkeypatch.setattr(bot, "get_llm", lambda *_: Forecaster())
+    question = main.BinaryQuestion(question_text="Will the bill pass?", page_url="u",
+                                   resolution_criteria="Signed into law by Dec 31.")
+    result = asyncio.run(bot._run_forecast_on_binary(question, "2026-12-01 | Src | Bill passes"))
+    return result, seen
+
+
+def test_the_binary_prompt_says_to_check_headlines_against_the_criteria(monkeypatch):
+    _, seen = binary_forecast(monkeypatch, "Probability: 97%")
+    assert "this question is still open" in seen["prompt"]
+    assert "check it against every part of the criteria" in seen["prompt"]
+    assert "which parts of the resolution criteria it shows are met" in seen["prompt"]
+
+
+def test_the_binary_parser_keeps_a_forecast_that_calls_the_question_settled(monkeypatch):
+    result, seen = binary_forecast(monkeypatch, "This has already resolved. Probability: 97%")
+    assert "Return the final probability it gives" in seen["rules"]
+    assert "DO NOT return a parsed output" not in seen["rules"]
+    assert result.prediction_value == 0.97

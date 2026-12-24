@@ -99,15 +99,17 @@ MISSING_FIELDS = "the outcome, close time or resolution time is missing"
 NO_COMMUNITY = "no community forecast"
 NOT_YES_OR_NO = "resolved as neither yes nor no"
 TOO_EARLY = "resolved before the start date"
+TOO_LATE = "resolved on or after the end date"
 FEW_FORECASTERS = "fewer than 20 forecasters"
 
 
-def why_not(question: BinaryQuestion, after: date) -> str | None:
+def why_not(question: BinaryQuestion, after: date, before: date | None = None) -> str | None:
     """Why a resolved question can't be backtested fairly, or None when it can.
 
     Args:
         question: The question, a forecasting-tools BinaryQuestion read from the API.
         after: The start date; the question must resolve after it.
+        before: The end date; the question must resolve before it. None for no end.
 
     Returns:
         The reason, or None.
@@ -119,6 +121,8 @@ def why_not(question: BinaryQuestion, after: date) -> str | None:
         return NOT_YES_OR_NO  # annulled or ambiguous
     if resolved.date() <= after:
         return TOO_EARLY
+    if before is not None and resolved.date() >= before:
+        return TOO_LATE
     if (question.num_forecasters or 0) < MIN_FORECASTERS:
         return FEW_FORECASTERS
     if question.community_prediction_at_access_time is None:
@@ -251,7 +255,8 @@ async def _candidates(client: MetaculusClient, after: date, pool: int) -> list[B
     return [cast("BinaryQuestion", q) for q in found if q.actual_resolution_time is not None]
 
 
-def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> int:
+def pick(count: int, after: date, pool: int, out: Path, suite: Path | None,
+         before: date | None = None) -> int:
     """Pick resolved questions to backtest, most recently resolved first, and save them.
 
     A question whose list entry lacks its outcome or community forecast is fetched again in
@@ -264,6 +269,8 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
         pool: How many candidates to look through.
         out: Where to write the picks.
         suite: Where to also write the gatecheck suite; None for no suite.
+        before: Only questions resolved before this day qualify; None for no end. An earlier
+            run's end date picks its questions again.
 
     Returns:
         The exit status: 0, or 1 when nothing qualified.
@@ -284,7 +291,7 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
     for question in candidates:
         if len(picks) == count:
             break
-        full, reason = question, why_not(question, after)
+        full, reason = question, why_not(question, after, before)
         if reason in (MISSING_FIELDS, NO_COMMUNITY):
             # The list view can leave these out; the question's own page has them.
             try:
@@ -297,7 +304,7 @@ def pick(count: int, after: date, pool: int, out: Path, suite: Path | None) -> i
             fetched += 1
             if fetched == 1:
                 logger.info(f"first page fetched: {_describe(full)}")
-            reason = why_not(full, after)
+            reason = why_not(full, after, before)
             missing_in_a_row = missing_in_a_row + 1 if reason == MISSING_FIELDS else 0
             if missing_in_a_row == GIVE_UP_AFTER:
                 logger.error(f"{GIVE_UP_AFTER} question pages in a row have no outcome; "
@@ -443,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("pick", help="choose resolved questions")
     p.add_argument("--count", type=int, default=60)
     p.add_argument("--after", default="2026-07-01", help="resolved after this day")
+    p.add_argument("--before", help="resolved before this day (default: no end)")
     p.add_argument("--pool", type=int, default=300, help="candidates to look through")
     p.add_argument("--out", default="build/questions.json")
     p.add_argument("--suite", help="also write the gatecheck suite here")
@@ -458,7 +466,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "pick":
         return pick(args.count, date.fromisoformat(args.after), args.pool, Path(args.out),
-                    Path(args.suite) if args.suite else None)
+                    Path(args.suite) if args.suite else None,
+                    date.fromisoformat(args.before) if args.before else None)
     if args.cmd == "suite":
         return suite_from(Path(args.questions), Path(args.out), args.limit)
     return baseline(args.run, Path(args.out), Path(args.forecasts) if args.forecasts else None)

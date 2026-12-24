@@ -450,6 +450,23 @@ async def asknews_or_headlines(
     return await news_research(question, query_llm)
 
 
+HEADLINE_CAUTION = (
+    "You also remember that this question is still open. A headline saying that something has "
+    "happened can be early, mistaken, about a different event, or short of what the resolution "
+    "criteria ask for. So you check it against every part of the criteria (who, what, how much, "
+    "by when, according to which source) and leave real probability for each part it doesn't "
+    "confirm. You never treat the question as already resolved."
+)
+"""Said in the yes/no prompt, because models took a headline as settling an open question."""
+
+SETTLED_FORECAST_PARSING = (
+    "- The question is still open, so the text is a forecast even where it calls the outcome "
+    "known, settled or nearly certain. Return the final probability it gives. Only if it gives "
+    "no final probability, indicate that the answer is not explicitly given in the text."
+)
+"""Tells the yes/no parser to keep near-certain forecasts, which the template's guard drops."""
+
+
 class FallTemplateBot2026(ForecastBot):
     """
     This is the template bot for the Fall 2026 FutureEval Bot Tournament.
@@ -640,8 +657,10 @@ class FallTemplateBot2026(ForecastBot):
             (b) The status quo outcome if nothing changed.
             (c) A brief description of a scenario that results in a No outcome.
             (d) A brief description of a scenario that results in a Yes outcome.
+            (e) If any news seems to settle the question: which parts of the resolution criteria it shows are met, and which it doesn't.
 
             You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
+            {HEADLINE_CAUTION}
             {self._get_conditional_disclaimer_if_necessary(question)}
 
             The last thing you write is your final answer as: "Probability: ZZ%", 0-100
@@ -660,7 +679,7 @@ class FallTemplateBot2026(ForecastBot):
         parsing_instructions = clean_indents(
             f"""
             The text given to you is trying to give a probability forecast for a binary question.
-            {self._create_resolved_question_parsing_message()}
+            {SETTLED_FORECAST_PARSING}
             """
         )
         binary_prediction: BinaryPrediction = await structure_output(
