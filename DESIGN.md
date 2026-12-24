@@ -161,7 +161,8 @@ Other decisions:
 ## 7. Open questions and risks
 
 - **Free-model churn.** OpenRouter's free list changes often; a model can vanish. The
-  rotation tolerates a missing model, but the list needs a periodic check.
+  rotation tolerates a missing model: a call whose model is gone, rate-limited or failing
+  moves on to one it hasn't tried. The list still needs a periodic check.
 - **Accuracy against paid bots.** Top bots use frontier models. Whether free models plus
   careful aggregation can beat the median is the main open question. The backtest measures
   the bot against the human community on resolved questions; the tournament leaderboard

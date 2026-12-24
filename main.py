@@ -181,7 +181,8 @@ class PacedLlm(GeneralLlm):
     Calls are spaced per pacing group (see pace_for), and the spacing is shared by every
     instance, so the forecaster, the parser, and the summarizer together stay inside each
     provider's free allowance. A model whose daily allowance runs out is skipped for the
-    rest of the run, and the rotation moves on to the next one.
+    rest of the run, and the rotation moves on to the next one. A call whose model is
+    unavailable moves on to one it hasn't tried yet, so one dead model costs no forecast.
 
     Args:
         models: The models to rotate through, in order.
@@ -199,8 +200,12 @@ class PacedLlm(GeneralLlm):
 
     async def _call_litellm(self, prompt: "ModelInputType") -> "ModelResponse":
         tried = 0
+        unavailable: dict[str, Exception] = {}  # models that failed this call, and how
         while True:
-            live = [m for m in self._models if pace_for(m)[0] not in PacedLlm._spent_today]
+            live = [m for m in self._models
+                    if pace_for(m)[0] not in PacedLlm._spent_today and m not in unavailable]
+            if not live and unavailable:
+                raise list(unavailable.values())[-1]
             if not live:
                 raise DailyQuotaSpent(f"every model in {self._models} is out of daily requests")
             model = live[self._turn % len(live)]
@@ -226,6 +231,10 @@ class PacedLlm(GeneralLlm):
                     logger.warning(f"{model} is out of daily requests; switching models")
                     PacedLlm._spent_today.add(group)
                     continue
+                if is_unavailable_error(exc):
+                    logger.warning(f"{model} is unavailable ({type(exc).__name__}); trying another")
+                    unavailable[model] = exc
+                    continue
                 raise
 
 
@@ -245,6 +254,18 @@ def is_daily_quota_error(exc: BaseException) -> bool:
     text = str(exc)
     return (isinstance(exc, DailyQuotaSpent) or "PerDay" in text or "per day" in text.lower()
             or "free-models-per-day" in text)
+
+
+def is_unavailable_error(exc: BaseException) -> bool:
+    """Whether an error means a model can't answer right now, though another one might.
+
+    Args:
+        exc: The error.
+
+    Returns:
+        Whether its HTTP status says the model is gone, rate-limited or failing.
+    """
+    return getattr(exc, "status_code", None) in {404, 429, 500, 502, 503, 504}
 
 
 def only_quota_errors(reports: list[Any]) -> bool:

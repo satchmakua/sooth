@@ -133,6 +133,42 @@ def test_all_models_spent_raises_a_quota_error(monkeypatch):
     assert main.is_daily_quota_error(caught.value)
 
 
+class Unavailable(Exception):
+    def __init__(self, status_code):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize("status", [404, 429, 503])
+def test_forecasts_at_once_all_get_past_an_unavailable_model(monkeypatch, status):
+    def behavior(model):
+        if model == "gemini/b":
+            raise Unavailable(status)
+        return "ok"
+
+    calls = fake_backend(monkeypatch, behavior)
+    llm = main.PacedLlm(["gemini/a", "gemini/b", "gemini/c"])
+
+    async def run():
+        return await asyncio.gather(*(llm._call_litellm("q") for _ in range(6)))
+
+    assert asyncio.run(run()) == ["ok"] * 6
+    assert calls.count("gemini/b") <= 6
+    assert not main.PacedLlm._spent_today
+
+
+def test_a_call_tries_each_model_once_then_raises_the_real_error(monkeypatch):
+    def behavior(model):
+        if model == "gemini/c":
+            raise RuntimeError("GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+        raise Unavailable(503)
+
+    calls = fake_backend(monkeypatch, behavior)
+    with pytest.raises(Unavailable):
+        asyncio.run(main.PacedLlm(["gemini/a", "gemini/b", "gemini/c"])._call_litellm("q"))
+    assert sorted(calls) == ["gemini/a", "gemini/b", "gemini/c"]
+
+
 def test_other_errors_are_not_swallowed(monkeypatch):
     def behavior(model):
         raise ValueError("bad request")
